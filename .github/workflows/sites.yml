@@ -38,6 +38,7 @@ jobs:
       - name: Passkeys in the stick version, with both engines
         if: always()
         working-directory: stick
+        shell: bash # so that a failed test is not hidden by tee
         run: |
           curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o /tmp/blood.tgz
           echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  /tmp/blood.tgz" | sha256sum -c -

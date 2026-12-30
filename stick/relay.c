@@ -92,6 +92,8 @@ int64_t bs_next(uint8_t *buf, size_t cap, int32_t *who) {
   }
 }
 
+void bs_pause(int32_t ms) { poll(NULL, 0, ms); }
+
 int32_t bs_send(int32_t who, const uint8_t *s, size_t n) {
   static const char zero;
   const char *part[2] = { (const char *)s, &zero };

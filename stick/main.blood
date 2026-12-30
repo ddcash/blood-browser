@@ -8,6 +8,7 @@ extern service Relay {
     fn start(args: [u8]) -> i32 = "bs_start"
     fn next(mut buf: [u8], mut who: i32) -> i64 = "bs_next"
     fn send(who: i32, text: [u8]) -> i32 = "bs_send"
+    fn pause(ms: i32) = "bs_pause"
     fn stop() -> i32 = "bs_stop"
     fn become(args: [u8]) = "bs_become"
 }
@@ -27,7 +28,7 @@ struct Tab { target: str, mine: str, owner: str, contexts: Vec<Context> }
 
 struct Waiting { id: u64, target: str, raw: str }
 
-enum Step { NewPin, Again { pin: str }, Pin, Which { pin: str }, Told }
+enum Step { NewPin, Pin, Which { pin: str }, Told }
 
 /// A page's request that waits for the person.
 struct Asking { mine: str, context: u64, origin: str, request: stick.keys.Request, step: Step }
@@ -114,7 +115,7 @@ fn begin(mut app: App, session: str, params: std.json.Value) needs { Relay, std.
     app.asking = .Some(Asking { mine: session.clone(), context, origin, request: move r, step })
     if locked { show(app, "alert", "Passkeys are locked for five minutes after five wrong PINs.") }
     else if !there && !create { show(app, "alert", "There is no passkey for $rp on this device yet. Sign in another way first, then add one in your account there.") }
-    else if !there { show(app, "prompt", "Blood Browser: save a passkey for $who on $rp?\n\nChoose a passkey PIN of at least 6 characters. It protects all passkeys on this device and cannot be recovered.") }
+    else if !there { show(app, "prompt", "Blood Browser: save a passkey for $who on $rp?\n\nChoose a passkey PIN of at least 6 characters. It protects all passkeys on this device and cannot be recovered, so check it before you press OK.") }
     else if create { show(app, "prompt", "Blood Browser: save a passkey for $who on $rp?\n\nEnter your passkey PIN.") }
     else { show(app, "prompt", "Blood Browser: sign in to $rp with a passkey?\n\nEnter your passkey PIN.") }
 }
@@ -169,11 +170,7 @@ fn said(mut app: App, accept: bool, text: str) needs { Relay, std.sys.Fs, std.sy
         .Told => finish(mut app, NO)
         .NewPin => {
             if text.len() < 6 { show(app, "prompt", "That PIN is too short. Choose one of at least 6 characters.") }
-            else { go_to(mut app, .Again { pin: text.clone() }, "prompt", "Enter the same PIN again.") }
-        }
-        .Again { pin } => {
-            if pin != text { go_to(mut app, .NewPin, "prompt", "The two PINs were different. Choose a PIN of at least 6 characters."); return }
-            use_ring(mut app, pin, stick.keys.Ring { keys: [] }, .None)
+            else { use_ring(mut app, text, stick.keys.Ring { keys: [] }, .None) }
         }
         .Pin => {
             match try stick.keys.open(app.file, text) {
@@ -221,6 +218,8 @@ fn from_owner(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock,
                 let yes = if p.get_view("accept") is .Some(x) { x.as_bool() ?? false } else { false }
                 let _ = Relay.send(OWNER, "{\"id\":${number(v, "id")},\"result\":{},\"sessionId\":${q(owner)}}")
                 hide(app)
+                // The console empties its field only once it has drawn itself without the question.
+                Relay.pause(250)
                 said(mut app, yes, word(p, "promptText"))
                 return
             }

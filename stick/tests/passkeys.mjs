@@ -56,7 +56,7 @@ assert.equal(await js("typeof __bloodKeys"), "undefined");
 assert.equal(await js("PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()"), true);
 
 await start(get()); await dialog("no passkey", ""); assert.deepEqual(await got(), { error: "NotAllowedError" });
-await start(create(`rpId: 1`)); await dialog("Choose a passkey PIN", "12"); await dialog("too short", "secret1"); await dialog("same PIN", "secret2"); await dialog("different", "secret1"); await dialog("same PIN", "secret1");
+await start(create(`rpId: 1`)); await dialog("Choose a passkey PIN", "12"); await dialog("too short", "secret1");
 const made = await got(), data = b64(made.response.authenticatorData);
 assert.deepEqual(JSON.parse(b64(made.response.clientDataJSON)), { type: "webauthn.create", challenge: Buffer.from([1, 2, 3, 4, 250]).toString("base64url"), origin: url.slice(0, -1), crossOrigin: false });
 assert(data.subarray(0, 32).equals(sha("localhost")) && data[32] === 0x45);
@@ -85,7 +85,7 @@ if (process.env.REAL) {
   // A public site made for testing passkeys, which checks the answers itself.
   await wait(500);
   await visit("https://webauthn.io/"); await wait(1500);
-  const text = async (what) => { for (let i = 0; i < 100; i++) { if (new RegExp(what, "i").test(await js("document.body.innerText"))) return; await wait(100); } throw new Error("webauthn.io did not say " + what + ": " + (await js("document.body.innerText")).slice(0, 600)); };
+  const text = async (what) => { for (let i = 0; i < 100; i++) { if (new RegExp(what, "i").test(await js("document.body?.innerText ?? ''"))) return; await wait(100); } throw new Error("webauthn.io did not say " + what + ": " + (await js("document.body?.innerText ?? ''")).slice(0, 600)); };
   await js(`(() => { const i = document.querySelector("#input-email"); i.value = "blood" + Date.now(); i.dispatchEvent(new Event("input", { bubbles: true })); document.querySelector("#register-button").click(); })()`);
   await dialog("webauthn.io", "secret1"); await text("success");
   await js(`document.querySelector("#login-button").click()`); await dialog("sign in to webauthn.io", "secret1"); await text("logged in");
