@@ -1,0 +1,171 @@
+/// Passkeys: what a page asks, whether it may, the stored keys, and the signed answers (WebAuthn, ES256).
+namespace stick.keys
+
+@derive(std.Json)
+pub struct Passkey {
+    pub id: str,
+    pub rp: str,
+    /// The site's own id for the account, base64url.
+    pub user: str,
+    pub name: str,
+    pub secret: str,
+    pub count: u32,
+}
+
+@derive(std.Json)
+pub struct Ring { pub keys: Vec<Passkey> }
+
+/// The file: everything in `data` is sealed with a key made from the PIN.
+@derive(std.Json)
+struct Sealed { version: u32, memory: u32, rounds: u32, salt: str, nonce: str, data: str }
+
+@derive(std.Json)
+pub struct Request {
+    pub n: u64,
+    pub op: str,
+    pub rp: str = "",
+    pub challenge: str = "",
+    pub verify: str = "",
+    pub user: str = "",
+    pub name: str = "",
+    pub shown: str = "",
+    pub algs: Vec<i64> = [],
+    pub list: Vec<str> = [],
+}
+
+pub enum Problem { NoFile, WrongPin, Damaged, Disk }
+
+pub fn b64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
+pub fn unb64(text: str) -> Vec<u8> { std.enc.base64_decode_vec(text, .UrlNoPad) catch { _ => [] } }
+
+/// Whether a page may use the passkeys of `rp`: its own host, or a parent of it that is a site and
+/// not a public ending such as "co.uk". Only over HTTPS, or on this machine for tests.
+pub fn may(origin: str, rp: str) -> bool {
+    let u = std.url.parse(origin) catch { _ => return false }
+    if u.scheme != "https" && !(u.scheme == "http" && u.host == "localhost") { return false }
+    if rp == "" || rp.len() > 253 || rp != std.text.ascii_lower_str(rp) { return false }
+    if u.host == rp { return true }
+    if !u.host.ends_with(".$rp") || !rp.contains(".") { return false }
+    // Addresses in numbers have no parents.
+    let last = rp.byte(rp.len() - 1)
+    if last >= '0' && last <= '9' { return false }
+    psl.suffix(rp) > 0
+}
+
+fn client(kind: str, origin: str, challenge: str) -> str {
+    "{\"type\":\"webauthn.$kind\",\"challenge\":${std.json.encode(challenge)},\"origin\":${std.json.encode(origin)},\"crossOrigin\":false}"
+}
+
+/// The hash of the site's name, flags (present, verified, and "has a key" for a new one), and the counter.
+fn head(rp: str, count: u32, fresh: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(std.crypto.sha256(rp))
+    out.push_byte(if fresh { 0x45 } else { 0x05 })
+    out.push_u32_be(count)
+    out
+}
+
+fn scalar(bytes: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = bytes[i] }
+    out
+}
+
+/// Makes a passkey and the answer for the page.
+pub fn create(r: Request, origin: str) -> (Passkey, str) needs { std.sys.Random } fails { Problem } {
+    let secret = std.sys.Random.bytes(32) catch { _ => fail .Damaged }
+    let point = webcrypto.public_point("P-256", secret) catch { _ => fail .Damaged }
+    let id = std.sys.Random.bytes(32) catch { _ => fail .Damaged }
+    let data = head(r.rp, 0, true)
+    for _i in 0..16 { data.push_byte(0) }
+    data.push_u16_be(32)
+    data.push_bytes(id)
+    // The public key in COSE: {1: 2, 3: -7, -1: 1, -2: x, -3: y}
+    data.push_bytes([0xa5u8, 1, 2, 3, 0x26, 0x20, 1, 0x21, 0x58, 32])
+    data.push_bytes(point[1..33])
+    data.push_bytes([0x22u8, 0x58, 32])
+    data.push_bytes(point[33..65])
+    let raw = data.into_vec()
+
+    // {"fmt": "none", "attStmt": {}, "authData": raw}
+    let all = std.bytes.Bytes.new()
+    all.push_bytes([0xa3u8, 0x63])
+    all.push_str("fmt")
+    all.push_byte(0x64)
+    all.push_str("none")
+    all.push_byte(0x67)
+    all.push_str("attStmt")
+    all.push_bytes([0xa0u8, 0x68])
+    all.push_str("authData")
+    all.push_bytes([0x58u8, raw.len().to_u8()])
+    all.push_bytes(raw)
+
+    let spki = std.bytes.Bytes.new()
+    spki.push_bytes([0x30u8, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00])
+    spki.push_bytes(point)
+
+    let key = Passkey { id: b64(id), rp: r.rp.clone(), user: r.user.clone(), name: r.name.clone(), secret: b64(secret), count: 0 }
+    let text = "{\"id\":\"${key.id}\",\"client\":\"${b64(client("create", origin, r.challenge))}\",\"data\":\"${b64(raw)}\",\"attestation\":\"${b64(all.into_vec())}\",\"spki\":\"${b64(spki.into_vec())}\"}"
+    (move key, text)
+}
+
+/// Signs a site's challenge, and counts it.
+pub fn sign(mut key: Passkey, r: Request, origin: str) -> str fails { Problem } {
+    let secret = unb64(key.secret)
+    if secret.len() != 32 { fail .Damaged }
+    key.count += 1
+    let raw = head(r.rp, key.count, false).into_vec()
+    let said = client("get", origin, r.challenge)
+    let message = std.bytes.Bytes.new()
+    message.push_bytes(raw)
+    message.push_bytes(std.crypto.sha256(said))
+    let signature = webcrypto.ecdsa_p256_sign(scalar(secret), std.crypto.sha256(message.into_vec()))
+    "{\"id\":\"${key.id}\",\"client\":\"${b64(said)}\",\"data\":\"${b64(raw)}\",\"signature\":\"${b64(signature)}\",\"user\":\"${key.user}\"}"
+}
+
+/// The passkeys that fit, newest first.
+pub fn fitting(ring: Ring, r: Request) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for back in 0..ring.keys.len() {
+        let i = ring.keys.len() - 1 - back
+        if ring.keys[i].rp == r.rp && (r.list.is_empty() || r.list.contains(ring.keys[i].id)) { out.push(i) }
+    }
+    out
+}
+
+const MEMORY: u32 = 19456
+const ROUNDS: u32 = 3
+
+fn stretch(pin: str, salt: [u8], memory: u32, rounds: u32) -> [u8; 32] fails { Problem } {
+    let made = std.crypto.argon2id(pin, salt, memory, rounds, 1, 32) catch { _ => fail .Damaged }
+    scalar(made)
+}
+
+fn nonce_of(bytes: [u8]) -> [u8; 12] {
+    let out: [u8; 12] = [0; 12]
+    for i in 0..12 { out[i] = bytes[i] }
+    out
+}
+
+pub fn open(file: str, pin: str) -> Ring needs { std.sys.Fs } fails { Problem } {
+    let source = std.sys.Fs.read_text(file) catch { _ => fail .NoFile }
+    let s = std.json.decode<Sealed>(source) catch { _ => fail .Damaged }
+    let nonce = unb64(s.nonce)
+    // A changed file must not make this take all memory.
+    if nonce.len() != 12 || s.version != 1 || s.memory > 65536 || s.rounds > 10 { fail .Damaged }
+    let key = stretch(pin, unb64(s.salt), s.memory, s.rounds)?
+    let out = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_open(key, nonce_of(nonce), "blood passkeys 1", unb64(s.data), mut out) catch { _ => fail .WrongPin }
+    let text = std.text.from_utf8(out.into_vec()) catch { _ => fail .Damaged }
+    std.json.decode<Ring>(text) catch { _ => fail .Damaged }
+}
+
+pub fn save(file: str, pin: str, ring: Ring) needs { std.sys.Fs, std.sys.Random } fails { Problem } {
+    let salt = std.sys.Random.bytes(16) catch { _ => fail .Disk }
+    let nonce = std.sys.Random.bytes(12) catch { _ => fail .Disk }
+    let key = stretch(pin, salt, MEMORY, ROUNDS)?
+    let out = std.bytes.Bytes.new()
+    std.crypto.chacha20_poly1305_seal(key, nonce_of(nonce), "blood passkeys 1", std.json.encode(ring), mut out) catch { _ => fail .Disk }
+    let sealed = Sealed { version: 1, memory: MEMORY, rounds: ROUNDS, salt: b64(salt), nonce: b64(nonce), data: b64(out.into_vec()) }
+    std.sys.Fs.write_atomic(file, std.json.encode(sealed)) catch { _ => fail .Disk }
+}

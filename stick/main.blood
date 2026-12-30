@@ -1,0 +1,360 @@
+/// Blood Browser for small devices. It takes the place of `chromium-headless-shell`: whoever starts it
+/// (the OpenStick console) talks DevTools to it over descriptors 3 and 4, and it passes that on to a
+/// light engine. On the way it adds passkeys.
+namespace stick
+
+/// See relay.c.
+extern service Relay {
+    fn start(args: [u8]) -> i32 = "bs_start"
+    fn next(mut buf: [u8], mut who: i32) -> i64 = "bs_next"
+    fn send(who: i32, text: [u8]) -> i32 = "bs_send"
+    fn stop() -> i32 = "bs_stop"
+    fn become(args: [u8]) = "bs_become"
+}
+
+const OWNER: i32 = 0
+const ENGINE: i32 = 1
+/// This program's own commands count from here, far above the owner's.
+const MINE: u64 = 1000000000
+const BINDING: str = "__bloodKeys"
+/// More than this is a picture or a file, and passes unread.
+const BIG: u64 = 262144
+
+struct Context { id: u64, origin: str }
+
+/// A page that the owner looks at. `mine` is this program's own session with it.
+struct Tab { target: str, mine: str, owner: str, contexts: Vec<Context> }
+
+struct Waiting { id: u64, target: str, raw: str }
+
+enum Step { NewPin, Again { pin: str }, Pin, Which { pin: str }, Told }
+
+/// A page's request that waits for the person.
+struct Asking { mine: str, context: u64, origin: str, request: stick.keys.Request, step: Step }
+
+pub struct App {
+    page: str,
+    file: str,
+    last: u64,
+    waiting: Vec<Waiting>,
+    /// The owner's own attach commands, and what they attach to.
+    attaching: Vec<(u64, str)>,
+    tabs: Vec<Tab>,
+    asking: Option<Asking>,
+    wrong: u32,
+    locked_until: u64,
+}
+
+fn q(s: str) -> str { std.json.encode(s) }
+
+fn word(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+fn number(v: std.json.Value, key: str) -> u64 {
+    if v.get_view(key) is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+}
+fn inner(v: std.json.Value, key: str) -> std.json.Value { v.get(key) catch { _ => .Null } }
+
+fn command(mut app: App, session: str, method: str, params: str) -> u64 needs { Relay } {
+    app.last += 1
+    let id = MINE + app.last
+    let where = if session == "" { "" } else { ",\"sessionId\":${q(session)}" }
+    let _ = Relay.send(ENGINE, "{\"id\":$id,\"method\":\"$method\",\"params\":$params$where}")
+    id
+}
+
+fn tab_of(app: App, session: str) -> Option<u64> { app.tabs.find_index({ t => t.mine == session }) }
+
+/// Shows the person a question where the owner shows a page's own dialogs.
+fn show(app: App, kind: str, text: str) needs { Relay } {
+    let .Some(a) = app.asking else { return }
+    let .Some(i) = tab_of(app, a.mine) else { return }
+    let _ = Relay.send(OWNER, "{\"method\":\"Page.javascriptDialogOpening\",\"params\":{\"url\":${q(a.origin)},\"message\":${q(text)},\"type\":\"$kind\",\"hasBrowserHandler\":false,\"defaultPrompt\":\"\"},\"sessionId\":${q(app.tabs[i].owner)}}")
+}
+fn hide(app: App) needs { Relay } {
+    let .Some(a) = app.asking else { return }
+    let .Some(i) = tab_of(app, a.mine) else { return }
+    let _ = Relay.send(OWNER, "{\"method\":\"Page.javascriptDialogClosed\",\"params\":{\"result\":false,\"userInput\":\"\"},\"sessionId\":${q(app.tabs[i].owner)}}")
+}
+
+fn answer(mut app: App, session: str, context: u64, n: u64, text: str) needs { Relay } {
+    let code = "globalThis[Symbol.for('blood.keys')]?.($n,$text)"
+    let _ = command(mut app, session, "Runtime.evaluate", "{\"contextId\":$context,\"expression\":${q(code)}}")
+}
+fn refuse(mut app: App, session: str, context: u64, n: u64, kind: str, why: str) needs { Relay } {
+    answer(mut app, session, context, n, "{\"error\":\"$kind\",\"message\":${q(why)}}")
+}
+/// Answers the request that waits, and is done with it.
+fn finish(mut app: App, text: str) needs { Relay } {
+    let .Some(a) = std.mem.take(mut app.asking) else { return }
+    answer(mut app, a.mine, a.context, a.request.n, text)
+}
+const NO: str = "{\"error\":\"NotAllowedError\",\"message\":\"The operation either timed out or was not allowed.\"}"
+
+fn begin(mut app: App, session: str, params: std.json.Value) needs { Relay, std.sys.Fs, std.sys.Clock } {
+    let .Some(i) = tab_of(app, session) else { return }
+    let context = number(params, "executionContextId")
+    let .Some(c) = app.tabs[i].contexts.find_index({ x => x.id == context }) else { return }
+    let origin = app.tabs[i].contexts[c].origin.clone()
+    let r = std.json.decode<stick.keys.Request>(word(params, "payload")) catch { _ => return }
+    if r.op == "stop" {
+        let mine = if app.asking is .Some(a) { a.mine == session && a.context == context && a.request.n == r.n } else { false }
+        if mine { hide(app); app.asking = .None }
+        return
+    }
+    if !stick.keys.may(origin, r.rp) { refuse(mut app, session, context, r.n, "SecurityError", "This is an invalid domain."); return }
+    if r.op == "create" && !r.algs.is_empty() && !r.algs.contains(0 - 7) { refuse(mut app, session, context, r.n, "NotSupportedError", "None of the key types is supported."); return }
+    if app.asking is .Some(_) || app.tabs[i].owner == "" || (r.op != "create" && r.op != "get") { refuse(mut app, session, context, r.n, "NotAllowedError", "Another request is waiting."); return }
+    let there = std.sys.Fs.exists(app.file) catch { _ => true }
+    let locked = std.sys.Clock.now() < app.locked_until
+    let step: Step = if locked || (!there && r.op == "get") { .Told } else if there { .Pin } else { .NewPin }
+    let who = if r.name == "" { r.shown.clone() } else { r.name.clone() }
+    let rp = r.rp.clone()
+    let create = r.op == "create"
+    app.asking = .Some(Asking { mine: session.clone(), context, origin, request: move r, step })
+    if locked { show(app, "alert", "Passkeys are locked for five minutes after five wrong PINs.") }
+    else if !there && !create { show(app, "alert", "There is no passkey for $rp on this device yet. Sign in another way first, then add one in your account there.") }
+    else if !there { show(app, "prompt", "Blood Browser: save a passkey for $who on $rp?\n\nChoose a passkey PIN of at least 6 characters. It protects all passkeys on this device and cannot be recovered.") }
+    else if create { show(app, "prompt", "Blood Browser: save a passkey for $who on $rp?\n\nEnter your passkey PIN.") }
+    else { show(app, "prompt", "Blood Browser: sign in to $rp with a passkey?\n\nEnter your passkey PIN.") }
+}
+
+fn go_to(mut app: App, move step: Step, kind: str, text: str) needs { Relay } {
+    let .Some(a) = std.mem.take(mut app.asking) else { return }
+    a.step = step
+    app.asking = .Some(move a)
+    show(app, kind, text)
+}
+
+fn tell(mut app: App, text: str) needs { Relay } { go_to(mut app, .Told, "alert", text) }
+
+fn use_ring(mut app: App, pin: str, ring: stick.keys.Ring, pick: Option<u64>) needs { Relay, std.sys.Fs, std.sys.Random } {
+    let .Some(a) = app.asking else { return }
+    let r = a.request.clone()
+    let origin = a.origin.clone()
+    let keys = ring.clone()
+    let fit = stick.keys.fitting(keys, r)
+    if r.op == "create" {
+        if !r.list.is_empty() && !fit.is_empty() { finish(mut app, "{\"error\":\"InvalidStateError\",\"message\":\"This device already has a passkey for this account.\"}"); return }
+        let (made, text) = stick.keys.create(r, origin) catch { _ => { finish(mut app, NO); return } }
+        // One passkey for each account of a site.
+        keys.keys.retain { k => k.rp != made.rp || k.user != made.user }
+        keys.keys.push(move made)
+        let ok = try stick.keys.save(app.file, pin, keys)
+        if ok.is_err() { tell(mut app, "The passkey could not be saved. Is the storage full?"); return }
+        finish(mut app, text)
+        return
+    }
+    if fit.is_empty() { tell(mut app, "There is no passkey for ${r.rp} on this device yet."); return }
+    if fit.len() > 1 && pick is .None {
+        let text = "Which account on ${r.rp}? Type its number."
+        for i in 0..fit.len() { text.push("\n${i + 1}: ${keys.keys[fit[i]].name}") }
+        go_to(mut app, .Which { pin: pin.clone() }, "prompt", text)
+        return
+    }
+    let at = pick ?? 0
+    if at >= fit.len() { finish(mut app, NO); return }
+    let text = stick.keys.sign(mut keys.keys[fit[at]], r, origin) catch { _ => { finish(mut app, NO); return } }
+    // The counter has to be kept before the site sees it.
+    let ok = try stick.keys.save(app.file, pin, keys)
+    if ok.is_err() { tell(mut app, "The passkey could not be used, because the storage is full."); return }
+    finish(mut app, text)
+}
+
+/// The person answered the question that `show` asked.
+fn said(mut app: App, accept: bool, text: str) needs { Relay, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(a) = app.asking else { return }
+    if !accept { finish(mut app, NO); return }
+    match a.step.clone() {
+        .Told => finish(mut app, NO)
+        .NewPin => {
+            if text.len() < 6 { show(app, "prompt", "That PIN is too short. Choose one of at least 6 characters.") }
+            else { go_to(mut app, .Again { pin: text.clone() }, "prompt", "Enter the same PIN again.") }
+        }
+        .Again { pin } => {
+            if pin != text { go_to(mut app, .NewPin, "prompt", "The two PINs were different. Choose a PIN of at least 6 characters."); return }
+            use_ring(mut app, pin, stick.keys.Ring { keys: [] }, .None)
+        }
+        .Pin => {
+            match try stick.keys.open(app.file, text) {
+                .Ok(ring) => { app.wrong = 0; use_ring(mut app, text, ring, .None) }
+                .Err(.WrongPin) => {
+                    app.wrong += 1
+                    if app.wrong < 5 { show(app, "prompt", "That PIN is wrong. Try again.") }
+                    else {
+                        app.wrong = 0
+                        app.locked_until = std.sys.Clock.now() + 300000000000
+                        tell(mut app, "Five wrong PINs. Passkeys are locked for five minutes.")
+                    }
+                }
+                .Err(_) => tell(mut app, "The passkeys on this device cannot be read.")
+            }
+        }
+        .Which { pin } => {
+            let n = std.num.parse_u64(text) catch { _ => 0 }
+            let ring = stick.keys.open(app.file, pin) catch { _ => { finish(mut app, NO); return } }
+            if n == 0 { finish(mut app, NO) } else { use_ring(mut app, pin, ring, .Some(n - 1)) }
+        }
+    }
+}
+
+fn from_owner(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if text.len() < BIG {
+        if text.contains("\"Target.attachToTarget\"") {
+            let v = std.json.Value.parse(text) catch { _ => .Null }
+            let target = word(inner(v, "params"), "targetId")
+            if word(v, "method") == "Target.attachToTarget" && target != "" {
+                app.attaching.push((number(v, "id"), target.clone()))
+                if app.tabs.find_index({ t => t.target == target }) is .None {
+                    // This program first, so that passkeys are there before the owner opens a page.
+                    let id = command(mut app, "", "Target.attachToTarget", "{\"targetId\":${q(target)},\"flatten\":true}")
+                    app.waiting.push(Waiting { id, target, raw: text.clone() })
+                    return
+                }
+            }
+        }
+        if app.asking is .Some(a) && text.contains("\"Page.handleJavaScriptDialog\"") {
+            let v = std.json.Value.parse(text) catch { _ => .Null }
+            let owner = if tab_of(app, a.mine) is .Some(i) { app.tabs[i].owner.clone() } else { "" }
+            if word(v, "method") == "Page.handleJavaScriptDialog" && word(v, "sessionId") == owner {
+                let p = inner(v, "params")
+                let yes = if p.get_view("accept") is .Some(x) { x.as_bool() ?? false } else { false }
+                let _ = Relay.send(OWNER, "{\"id\":${number(v, "id")},\"result\":{},\"sessionId\":${q(owner)}}")
+                hide(app)
+                said(mut app, yes, word(p, "promptText"))
+                return
+            }
+        }
+    }
+    let _ = Relay.send(ENGINE, text)
+}
+
+/// What the engine says about a page in this program's own session. The owner does not see it.
+fn heard(mut app: App, session: str, v: std.json.Value) needs { Relay, std.sys.Fs, std.sys.Clock } {
+    let .Some(i) = tab_of(app, session) else { return }
+    let params = inner(v, "params")
+    let gone = false
+    match word(v, "method") {
+        "Runtime.executionContextCreated" => {
+            let c = inner(params, "context")
+            app.tabs[i].contexts.push(Context { id: number(c, "id"), origin: word(c, "origin") })
+        }
+        "Runtime.executionContextDestroyed" => {
+            let id = number(params, "executionContextId")
+            app.tabs[i].contexts.retain { c => c.id != id }
+            gone = if app.asking is .Some(a) { a.mine == session && a.context == id } else { false }
+        }
+        "Runtime.executionContextsCleared" => {
+            app.tabs[i].contexts = []
+            gone = if app.asking is .Some(a) { a.mine == session } else { false }
+        }
+        "Runtime.bindingCalled" => { if word(params, "name") == BINDING { begin(mut app, session, params) } }
+        _ => {}
+    }
+    if gone { hide(app); app.asking = .None }
+}
+
+fn from_engine(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock } {
+    let mine = text.starts_with("{\"id\":1") && text.len() > 16 && text.byte(15) >= '0' && text.byte(15) <= '9'
+    if text.len() >= BIG && !mine { let _ = Relay.send(OWNER, text); return }
+    let ours = mine
+    for t in app.tabs { if !ours && text.contains(t.mine) { ours = true } }
+    let attach = !app.attaching.is_empty() || !app.waiting.is_empty()
+    if !ours && !attach { let _ = Relay.send(OWNER, text); return }
+    let v = std.json.Value.parse(text) catch { _ => { let _ = Relay.send(OWNER, text); return } }
+    let id = number(v, "id")
+    if id > MINE {
+        let .Some(w) = app.waiting.find_index({ x => x.id == id }) else { return }
+        let job = app.waiting.remove(w) catch { _ => return }
+        let session = word(inner(v, "result"), "sessionId")
+        if session != "" {
+            app.tabs.push(Tab { target: job.target.clone(), mine: session.clone(), owner: "", contexts: [] })
+            let _ = command(mut app, session, "Runtime.enable", "{}")
+            let _ = command(mut app, session, "Runtime.addBinding", "{\"name\":\"$BINDING\"}")
+            let _ = command(mut app, session, "Page.enable", "{}")
+            let _ = command(mut app, session, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${q(app.page)},\"runImmediately\":true}")
+        }
+        let _ = Relay.send(ENGINE, job.raw)
+        return
+    }
+    let session = word(v, "sessionId")
+    if tab_of(app, session) is .Some(_) { heard(mut app, session, v); return }
+    let method = word(v, "method")
+    if method == "Target.attachedToTarget" || method == "Target.detachedFromTarget" {
+        let p = inner(v, "params")
+        let which = word(p, "sessionId")
+        if method == "Target.detachedFromTarget" {
+            let mine = tab_of(app, which)
+            if mine is .Some(i) {
+                if app.asking is .Some(a) && a.mine == which { hide(app); app.asking = .None }
+                let _ = try app.tabs.remove(i)
+                return
+            }
+            for t in mut app.tabs { if t.owner == which { t.owner = "" } }
+        } else if tab_of(app, which) is .Some(_) || app.waiting.find_index({ w => w.target == word(inner(p, "targetInfo"), "targetId") }) is .Some(_) { return }
+    }
+    if app.attaching.find_index({ a => a.0 == id }) is .Some(i) && method == "" {
+        let (_, target) = app.attaching.remove(i) catch { _ => return }
+        let session = word(inner(v, "result"), "sessionId")
+        for t in mut app.tabs { if t.target == target && session != "" { t.owner = session.clone() } }
+    }
+    let _ = Relay.send(OWNER, text)
+}
+
+/// The engine's switches. `light` is the engine written in Blood; otherwise it is Chromium.
+pub fn switches(given: Vec<str>, light: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let off = "Translate"
+    for a in given {
+        // The Blood engine says itself who it is.
+        if light && a.starts_with("--user-agent=") { continue }
+        if a.starts_with("--disable-features=") && !light { off = "${a["--disable-features=".len()..a.len()]}"; continue }
+        out.push(a.clone())
+    }
+    if !light {
+        // One process less for pictures and one less for the network: about 25 MB.
+        for a in ["--in-process-gpu", "--enable-features=NetworkServiceInProcess2", "--enable-low-end-device-mode", "--js-flags=--optimize-for-size"] { out.push(a.clone()) }
+        out.push("--disable-features=$off")
+    }
+    out
+}
+
+fn line(program: str, args: Vec<str>) -> str {
+    let out = "$program\0"
+    for a in args { out.push(a); out.push("\0") }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Relay } {
+        let folder = std.sys.Env.var("BLOOD_BROWSER_FOLDER") ?? "/opt/blood-browser"
+        // `engine` is the program, or a link to it.
+        let link = "$folder/engine"
+        let engine = std.sys.Fs.resolve(link) catch { _ => {
+            std.sys.Stdio.eprintln("Blood Browser has no engine. It belongs in $link")
+            return 1
+        } }
+        let light = engine.ends_with("blood-engine")
+        let args = std.os.args()
+        if args.len() > 0 && (args[0] == "--version" || args[0] == "--help") { Relay.become(line(engine, args)); return 1 }
+        let page = std.sys.Fs.read_text("$folder/page.js") catch { _ => "" }
+        let home = std.sys.Env.var("HOME") ?? "/tmp"
+        let app = App { page, file: "$home/passkeys.json", last: 0, waiting: [], attaching: [], tabs: [], asking: .None, wrong: 0, locked_until: 0 }
+        if Relay.start(line(engine, switches(args, light))) == 0 {
+            std.sys.Stdio.eprintln("Blood Browser could not start its engine")
+            return 1
+        }
+        let buf: Vec<u8> = Vec.filled(65536, 0)
+        while true {
+            let who: i32 = 0
+            let n = Relay.next(mut buf, mut who)
+            if n < 0 { break }
+            let len = n.to_u64()
+            if len > buf.len() { buf = Vec.filled(len, 0); continue }
+            let text = std.text.from_utf8_slice(buf[0..len]) catch { _ => { let _ = Relay.send(1 - who, buf[0..len]); continue } }
+            if who == OWNER { from_owner(mut app, text) } else { from_engine(mut app, text) }
+            if buf.len() > 1048576 { buf = Vec.filled(65536, 0) }
+        }
+        Relay.stop().to_u8()
+    }
+}

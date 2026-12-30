@@ -2,7 +2,7 @@ name: Real sites
 on:
   push:
     branches: [light]
-    paths: ["tests/sites/**", ".github/workflows/sites.yml"]
+    paths: ["tests/sites/**", "stick/**", ".github/workflows/sites.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,10 +35,19 @@ jobs:
           shell=$(find ~/.cache/ms-playwright -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -1)
           sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           node run.mjs chromium "$shell" --remote-debugging-port=9500 --user-data-dir=/tmp/p --disable-gpu --in-process-gpu --enable-features=NetworkServiceInProcess2 --renderer-process-limit=2 --disable-site-isolation-trials --disable-features=site-per-process,IsolateOrigins,Translate,OptimizationHints,MediaRouter --js-flags=--optimize-for-size --enable-low-end-device-mode | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Passkeys
+      - name: Passkeys in the stick version, with both engines
         if: always()
-        working-directory: tests/sites
-        run: node passkey.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+        working-directory: stick
+        run: |
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o /tmp/blood.tgz
+          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  /tmp/blood.tgz" | sha256sum -c -
+          mkdir /tmp/blood && tar -xzf /tmp/blood.tgz -C /tmp/blood
+          /tmp/blood/blood build stick.main -o /tmp/stick
+          shell=$(find ~/.cache/ms-playwright -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -1)
+          mkdir -p /tmp/b /tmp/c && cp page.js /tmp/b && cp page.js /tmp/c
+          cp ../tests/sites/bloodengine /tmp/b/blood-engine && ln -s blood-engine /tmp/b/engine && ln -s "$shell" /tmp/c/engine
+          for f in b c; do REAL=1 BLOOD_BROWSER_FOLDER=/tmp/$f node tests/passkeys.mjs /tmp/stick 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || bad=1; done
+          test -z "${bad:-}"
       - name: Pictures, as text in the log
         if: always()
         working-directory: tests/sites

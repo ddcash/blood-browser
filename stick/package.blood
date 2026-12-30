@@ -1,0 +1,10 @@
+Package {
+    name: "stick"
+    version: "0.1.0"
+    entry: "stick.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Random]
+    ffi: Ffi {
+        symbols: ["bs_*"]
+        linux: Link { c_sources: ["relay.c"] }
+    }
+}
