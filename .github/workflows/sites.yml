@@ -39,6 +39,13 @@ jobs:
         if: always()
         working-directory: tests/sites
         run: node passkey.mjs | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - name: Pictures, as text in the log
         if: always()
-        with: { name: shots, path: tests/sites/shots, retention-days: 5 }
+        working-directory: tests/sites
+        run: |
+          sudo apt-get install -y -q imagemagick >/dev/null
+          for name in blood chromium; do
+            montage -label '%t' shots/*-$name.jpg -tile 4x -geometry 480x+4+4 $name.jpg
+            convert $name.jpg -quality 55 $name.jpg
+            echo "BEGIN $name"; base64 -w 200 $name.jpg; echo "END $name"
+          done
