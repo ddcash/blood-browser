@@ -1,0 +1,44 @@
+name: Real sites
+on:
+  push:
+    branches: [light]
+    paths: ["tests/sites/**", ".github/workflows/sites.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sites:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Get the engines
+        working-directory: tests/sites
+        run: |
+          sudo apt-get install -y -q fonts-liberation >/dev/null
+          npm install --no-save --ignore-scripts playwright-core
+          npx playwright-core install --with-deps --only-shell chromium >/dev/null
+          site=https://github.com/context-dot-dev/blood-browser/releases/download/v0.1.13
+          curl -fsSL $site/blood-browser-linux-x64.gz -o x64.gz
+          curl -fsSL $site/SHA256SUMS | grep ' blood-browser-linux-x64.gz$' | sed 's/blood-browser-linux-x64.gz/x64.gz/' | sha256sum -c -
+          gunzip -c x64.gz > bloodengine && chmod +x bloodengine
+      - name: The engine written in Blood
+        working-directory: tests/sites
+        run: node run.mjs blood ./bloodengine serve --cdp --port 9500 | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Chromium's smallest build, as light as it goes
+        if: always()
+        working-directory: tests/sites
+        run: |
+          shell=$(find ~/.cache/ms-playwright -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -1)
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          node run.mjs chromium "$shell" --remote-debugging-port=9500 --user-data-dir=/tmp/p --disable-gpu --in-process-gpu --enable-features=NetworkServiceInProcess2 --renderer-process-limit=2 --disable-site-isolation-trials --disable-features=site-per-process,IsolateOrigins,Translate,OptimizationHints,MediaRouter --js-flags=--optimize-for-size --enable-low-end-device-mode | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Passkeys
+        if: always()
+        working-directory: tests/sites
+        run: node passkey.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: tests/sites/shots, retention-days: 5 }
