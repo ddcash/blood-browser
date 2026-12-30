@@ -7,4 +7,5 @@ Package {
         symbols: ["bs_*"]
         linux: Link { c_sources: ["relay.c"] }
     }
+    deps: [Dep { name: "zip", source: .Blood }]
 }

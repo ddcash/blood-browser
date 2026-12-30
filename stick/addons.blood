@@ -1,0 +1,323 @@
+/// The extensions on disk. Each has a folder `<home>/extensions/<id>`, and `extensions.json` says what
+/// they are and which are on. A new one waits in `pending` until the owner agrees.
+namespace stick.addons
+
+@derive(std.Json)
+pub struct Item {
+    pub id: str,
+    pub name: str,
+    pub version: str,
+    pub on: bool,
+    /// What it may do, as its manifest asks.
+    pub asks: Vec<str>,
+    /// What the owner should know, in plain words.
+    pub notes: Vec<str>,
+    /// Its own pages, or empty.
+    pub popup: str,
+    pub options: str,
+    /// Whether it has not run yet.
+    pub fresh: bool,
+}
+
+@derive(std.Json)
+pub struct Shelf { pub items: Vec<Item> }
+
+/// Files that go into a website together.
+pub struct Script { pub matches: Vec<str>, pub exclude: Vec<str>, pub js: Vec<str>, pub css: Vec<str>, pub stage: u64, pub frames: bool, pub main: bool }
+
+/// An extension that is on.
+pub struct Addon {
+    pub id: str,
+    pub key: str,
+    pub manifest: str,
+    /// Its texts in English, or in its own language.
+    pub words: str,
+    pub scripts: Vec<Script>,
+    pub hosts: Vec<str>,
+    /// What websites may load from it.
+    pub open: Vec<str>,
+    pub active_tab: bool,
+    pub background: bool,
+    pub fresh: bool,
+}
+
+pub enum Problem { NotAnExtension, BadManifest, Disk }
+
+pub fn Problem.words(p: Problem) -> str {
+    match p {
+        .NotAnExtension => "This file is not a browser extension.",
+        .BadManifest => "This extension's manifest.json cannot be read.",
+        .Disk => "The extension could not be saved.",
+    }
+}
+
+pub fn load(home: str) -> Shelf needs { std.sys.Fs } {
+    let source = std.sys.Fs.read_text("$home/extensions.json") catch { _ => return Shelf { items: [] } }
+    std.json.decode<Shelf>(source) catch { _ => Shelf { items: [] } }
+}
+pub fn save(home: str, shelf: Shelf) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$home/extensions.json", std.json.encode(shelf))?
+}
+
+fn u32_at(d: [u8], at: u64) -> u64 {
+    d[at].to_u64() + d[at + 1].to_u64() * 256 + d[at + 2].to_u64() * 65536 + d[at + 3].to_u64() * 16777216
+}
+
+/// Where the ZIP archive starts: Chrome's `.crx` has a signature before it.
+pub fn zip_start(d: [u8]) -> u64 {
+    if d.len() < 16 || d[0] != 'C' || d[1] != 'r' || d[2] != '2' || d[3] != '4' { return 0 }
+    let start = if u32_at(d, 4) == 2 { 16 + u32_at(d, 8) + u32_at(d, 12) } else { 12 + u32_at(d, 8) }
+    if start < d.len() { start } else { 0 }
+}
+
+/// Whether a name stays inside the folder it belongs to.
+pub fn safe(path: str) -> bool {
+    if path == "" || path.starts_with("/") || path.contains("\\") || path.contains(":") || path.contains("\0") { return false }
+    for part in path.split("/") { if part == ".." || part == "." { return false } }
+    true
+}
+
+/// A folder name, which is also the extension's name in addresses.
+pub fn slug(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let small = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if (small >= 'a' && small <= 'z') || (small >= '0' && small <= '9') { if out.len() < 48 { out.push_byte(small) } }
+        else if out.len() > 0 && out.len() < 48 && !out.ends_with("-") { out.push_byte('-') }
+    }
+    let end = if out.ends_with("-") { out.len() - 1 } else { out.len() }
+    if end == 0 { "extension" } else { "${out[0..end]}" }
+}
+
+fn word(m: std.json.Value, key: str) -> str {
+    if m.get_view(key) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+fn inner(m: std.json.Value, key: str) -> std.json.Value { m.get(key) catch { _ => .Null } }
+fn yes(m: std.json.Value, key: str) -> bool { if m.get_view(key) is .Some(v) { v.as_bool() ?? false } else { false } }
+pub fn strings(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() {
+        if v.at_view(i) is .Some(x) { if x.as_str() is .Some(s) { out.push(s) } }
+    }
+    out
+}
+fn is_address(p: str) -> bool { p == "<all_urls>" || p.contains("://") }
+
+/// A JSON file may start with a byte order mark.
+fn plain(raw: [u8]) -> str {
+    let from: u64 = if raw.len() > 3 && raw[0] == 0xEF { 3 } else { 0 }
+    std.text.from_utf8_slice(raw[from..raw.len()]) catch { _ => "" }
+}
+
+/// `__MSG_name__` in a manifest stands for a text in the extension's language files.
+fn title(name: str, words: str) -> str {
+    if !name.starts_with("__MSG_") || name.len() < 9 { return name.clone() }
+    let key = std.text.ascii_lower_str("${name[6..name.len() - 2]}")
+    let all = std.json.Value.parse(words) catch { _ => return name.clone() }
+    match all {
+        .Object { keys, values } => {
+            for i in 0..keys.len() { if std.text.ascii_lower_str(keys[i]) == key { return word(values[i], "message") } }
+        }
+        _ => {}
+    }
+    name.clone()
+}
+
+fn words_of(folder: str, m: std.json.Value) -> str needs { std.sys.Fs } {
+    for language in ["en", "en_US", "en_GB", word(m, "default_locale")] {
+        if !safe(language) { continue }
+        let raw = std.sys.Fs.read("$folder/_locales/$language/messages.json") catch { _ => continue }
+        return plain(raw)
+    }
+    ""
+}
+
+/// Everything that the owner should see before agreeing.
+fn asks(m: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in ["permissions", "host_permissions"] { for p in strings(inner(m, key)) { if !out.contains(p) { out.push(p.clone()) } } }
+    let cs = inner(m, "content_scripts")
+    for i in 0..cs.len() {
+        if cs.at_view(i) is .Some(one) { for p in strings(inner(one, "matches")) { if !out.contains(p) { out.push(p.clone()) } } }
+    }
+    out
+}
+
+/// Unpacks a `.crx`, `.xpi` or `.zip` to `pending`.
+pub fn unpack(home: str, data: [u8]) -> Item needs { std.sys.Fs } fails { Problem } {
+    let archive = zip.Archive.from_bytes(data[zip_start(data)..data.len()]) catch { _ => fail .NotAnExtension }
+    let raw = archive.bytes("manifest.json", zip.Options.default()) catch { _ => fail .NotAnExtension }
+    let m = std.json.Value.parse(plain(raw)) catch { _ => fail .BadManifest }
+    let to = "$home/pending"
+    let _ = try std.sys.Fs.remove_tree(to)
+    std.sys.Fs.make_dir_all(to) catch { _ => fail .Disk }
+    let entries = archive.entries()
+    for i in 0..entries.len() {
+        let path = entries[i].path.clone()
+        if path.ends_with("/") || path.starts_with("META-INF/") || path.starts_with("_metadata/") { continue }
+        if !safe(path) { fail .NotAnExtension }
+        let bytes = archive.bytes_at(i, zip.Options.default()) catch { _ => fail .NotAnExtension }
+        let folder = std.path.parent("$to/$path") catch { _ => to.clone() }
+        std.sys.Fs.make_dir_all(folder) catch { _ => fail .Disk }
+        std.sys.Fs.write("$to/$path", bytes) catch { _ => fail .Disk }
+    }
+    let name = title(word(m, "name"), words_of(to, m))
+    if name == "" { fail .BadManifest }
+    let asked = asks(m)
+    let notes: Vec<str> = []
+    if asked.contains("webRequestBlocking") || asked.contains("declarativeNetRequest") || asked.contains("declarativeNetRequestWithHostAccess") {
+        notes.push("It wants to block web requests. That part does not work here yet. The console's own ad blocker does.")
+    }
+    if asked.contains("nativeMessaging") { notes.push("It wants to talk to another program on this device, which is not possible here.") }
+    if asked.contains("cookies") { notes.push("It wants to read cookies. That part does not work here yet.") }
+    let button = if m.get_view("action") is .Some(_) { "action" } else if m.get_view("browser_action") is .Some(_) { "browser_action" } else { "page_action" }
+    let options = word(inner(m, "options_ui"), "page")
+    Item {
+        id: slug(name), name, version: word(m, "version"), on: true, asks: asked, notes,
+        popup: word(inner(m, button), "default_popup"),
+        options: if options == "" { word(m, "options_page") } else { options },
+        fresh: true,
+    }
+}
+
+/// Moves what is in `pending` to its own folder.
+pub fn agree(home: str, mut shelf: Shelf, move item: Item) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let to = "$home/extensions/${item.id}"
+    std.sys.Fs.make_dir_all("$home/extensions")?
+    let _ = try std.sys.Fs.remove_tree(to)
+    std.sys.Fs.rename("$home/pending", to)?
+    let id = item.id.clone()
+    shelf.items.retain { x => x.id != id }
+    shelf.items.push(move item)
+    save(home, shelf)?
+}
+
+pub fn remove(home: str, mut shelf: Shelf, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if shelf.items.find_index({ x => x.id == id }) is .None { return }
+    shelf.items.retain { x => x.id != id }
+    save(home, shelf)?
+    for area in ["local", "sync"] { let _ = try std.sys.Fs.remove(store(home, id, area)) }
+    std.sys.Fs.remove_tree("$home/extensions/$id")?
+}
+
+/// Reads an extension that is on, ready for use.
+pub fn read(home: str, item: Item, key: str) -> Option<Addon> needs { std.sys.Fs } {
+    let folder = "$home/extensions/${item.id}"
+    let raw = std.sys.Fs.read("$folder/manifest.json") catch { _ => return .None }
+    let manifest = plain(raw)
+    let m = std.json.Value.parse(manifest) catch { _ => return .None }
+    let scripts: Vec<Script> = []
+    let cs = inner(m, "content_scripts")
+    for i in 0..cs.len() {
+        let .Some(one) = cs.at_view(i) else { continue }
+        let when = word(one, "run_at")
+        scripts.push(Script {
+            matches: strings(inner(one, "matches")), exclude: strings(inner(one, "exclude_matches")),
+            js: strings(inner(one, "js")), css: strings(inner(one, "css")),
+            stage: if when == "document_start" { 0 } else if when == "document_end" { 1 } else { 2 },
+            frames: yes(one, "all_frames"), main: word(one, "world") == "MAIN",
+        })
+    }
+    let hosts: Vec<str> = []
+    for key in ["permissions", "host_permissions"] { for p in strings(inner(m, key)) { if is_address(p) { hosts.push(p.clone()) } } }
+    let files = inner(m, "web_accessible_resources")
+    let open = strings(files)
+    for i in 0..files.len() { if files.at_view(i) is .Some(one) { for f in strings(inner(one, "resources")) { open.push(f.clone()) } } }
+    .Some(Addon {
+        id: item.id.clone(), key: key.clone(), words: words_of(folder, m), scripts, hosts, open,
+        active_tab: strings(inner(m, "permissions")).contains("activeTab"),
+        background: m.get_view("background") is .Some(_), fresh: item.fresh, manifest,
+    })
+}
+
+/// Whether `text` fits a pattern in which `*` stands for anything.
+pub fn fits(pattern: str, text: str) -> bool {
+    let p: u64 = 0
+    let t: u64 = 0
+    let star: Option<u64> = .None
+    let back: u64 = 0
+    while t < text.len() {
+        if p < pattern.len() && pattern.byte(p) == '*' { star = .Some(p); back = t; p += 1 }
+        else if p < pattern.len() && pattern.byte(p) == text.byte(t) { p += 1; t += 1 }
+        else if star is .Some(s) { p = s + 1; back += 1; t = back }
+        else { return false }
+    }
+    while p < pattern.len() && pattern.byte(p) == '*' { p += 1 }
+    p == pattern.len()
+}
+
+/// Whether an address fits one of an extension's match patterns, such as "https://*.example.com/*".
+pub fn covers(patterns: Vec<str>, address: str) -> bool {
+    let u = std.url.parse(address) catch { _ => return false }
+    if u.scheme != "https" && u.scheme != "http" { return false }
+    let query = if u.query is .Some(q) { "?$q" } else { "" }
+    for p in patterns {
+        if p == "<all_urls>" { return true }
+        let cut = p.find("://") catch { _ => continue }
+        let slash = p.find_from("/", cut + 3) catch { _ => continue }
+        let scheme = "${p[0..cut]}"
+        let host = std.text.ascii_lower_str("${p[cut + 3..slash]}")
+        if scheme != "*" && scheme != u.scheme { continue }
+        let same = host == "*" || host == u.host || (host.starts_with("*.") && ("${host[2..host.len()]}" == u.host || u.host.ends_with("${host[1..host.len()]}")))
+        if same && fits("${p[slash..p.len()]}", "${u.path}$query") { return true }
+    }
+    false
+}
+
+pub fn store(home: str, id: str, area: str) -> str { "$home/extensions-data/$id.$area.json" }
+
+/// The text of `area` after a change: `set` is an object, `del` a list of names.
+pub fn changed(before: str, set: std.json.Value, del: Vec<str>) -> str {
+    let out = std.json.object()
+    match std.json.Value.parse(before) catch { _ => .Null } {
+        .Object { keys, values } => {
+            for i in 0..keys.len() { if !del.contains(keys[i]) && set.get_view(keys[i]) is .None { out.push(keys[i], values[i]) } }
+        }
+        _ => {}
+    }
+    match set {
+        .Object { keys, values } => { for i in 0..keys.len() { out.push(keys[i], values[i]) } }
+        _ => {}
+    }
+    out.finish().encode()
+}
+
+pub fn kind(path: str) -> str {
+    let end = std.text.ascii_lower_str(path)
+    if end.ends_with(".js") || end.ends_with(".mjs") { "text/javascript" }
+    else if end.ends_with(".html") || end.ends_with(".htm") { "text/html" }
+    else if end.ends_with(".css") { "text/css" }
+    else if end.ends_with(".json") || end.ends_with(".map") { "application/json" }
+    else if end.ends_with(".svg") { "image/svg+xml" }
+    else if end.ends_with(".png") { "image/png" }
+    else if end.ends_with(".jpg") || end.ends_with(".jpeg") { "image/jpeg" }
+    else if end.ends_with(".gif") { "image/gif" }
+    else if end.ends_with(".webp") { "image/webp" }
+    else if end.ends_with(".woff2") { "font/woff2" }
+    else if end.ends_with(".woff") { "font/woff" }
+    else if end.ends_with(".ttf") { "font/ttf" }
+    else if end.ends_with(".wasm") { "application/wasm" }
+    else if end.ends_with(".txt") { "text/plain" }
+    else { "application/octet-stream" }
+}
+
+/// The page that runs an extension's background part.
+pub fn background(home: str, a: Addon) -> str needs { std.sys.Fs } {
+    let m = std.json.Value.parse(a.manifest) catch { _ => return "" }
+    let b = inner(m, "background")
+    let page = word(b, "page")
+    if page != "" {
+        let file = if page.starts_with("/") { "${page[1..page.len()]}" } else { page.clone() }
+        if !safe(file) { return "" }
+        let raw = std.sys.Fs.read("$home/extensions/${a.id}/$file") catch { _ => return "" }
+        return plain(raw).replace("<head>", "<head><base href=${std.json.encode("/$file")}>")
+    }
+    let list = strings(inner(b, "scripts"))
+    let worker = word(b, "service_worker")
+    if list.is_empty() && worker != "" { list.push(worker) }
+    let out = "<!DOCTYPE html><meta charset=utf-8>"
+    let how = if word(b, "type") == "module" { " type=module" } else { "" }
+    for s in list { if !s.contains("\"") && !s.contains("<") { out.push("<script$how src=\"/${if s.starts_with("/") { "${s[1..s.len()]}" } else { s.clone() }}\"></script>") } }
+    out
+}

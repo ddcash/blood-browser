@@ -43,11 +43,16 @@ jobs:
           curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o /tmp/blood.tgz
           echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  /tmp/blood.tgz" | sha256sum -c -
           mkdir /tmp/blood && tar -xzf /tmp/blood.tgz -C /tmp/blood
+          /tmp/blood/blood test
           /tmp/blood/blood build stick.main -o /tmp/stick
           shell=$(find ~/.cache/ms-playwright -type f \( -name chrome-headless-shell -o -name headless_shell \) | head -1)
-          mkdir -p /tmp/b /tmp/c && cp page.js /tmp/b && cp page.js /tmp/c
+          mkdir -p /tmp/b /tmp/c && cp page.js addon.js manager.html /tmp/b && cp page.js addon.js manager.html /tmp/c
           cp ../tests/sites/bloodengine /tmp/b/blood-engine && ln -s blood-engine /tmp/b/engine && ln -s "$shell" /tmp/c/engine
           for f in b c; do REAL=1 BLOOD_BROWSER_FOLDER=/tmp/$f node tests/passkeys.mjs /tmp/stick 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || bad=1; done
+          for k in two three; do
+            KIND=$k BLOOD_BROWSER_FOLDER=/tmp/b node tests/extensions.mjs /tmp/stick || bad=1
+            PLAIN=1 KIND=$k BLOOD_BROWSER_FOLDER=/tmp/c node tests/extensions.mjs /tmp/stick || bad=1
+          done
           test -z "${bad:-}"
       - name: Pictures, as text in the log
         if: always()

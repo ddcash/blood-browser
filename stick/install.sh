@@ -25,12 +25,12 @@ case ${1:-blood} in
   *) echo "Use: sh install.sh [blood|chromium|remove]" >&2; exit 1 ;;
 esac
 mkdir -p "$to" /usr/local/bin
-for f in blood-browser blood-engine page.js; do
+for f in blood-browser blood-engine page.js addon.js manager.html; do
   cp "$f" "$to/$f.new"
   chmod 755 "$to/$f.new"
   mv -f "$to/$f.new" "$to/$f"
 done
-chmod 644 "$to/page.js"
+chmod 644 "$to/page.js" "$to/addon.js" "$to/manager.html"
 ln -sfn "$engine" "$to/engine"
 "$to/engine" --version || { echo "The engine does not run on this device, so the web console was left as it is." >&2; exit 1; }
 ln -sfn "$to/blood-browser" "$name"

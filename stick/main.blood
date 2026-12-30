@@ -21,10 +21,12 @@ const BINDING: str = "__bloodKeys"
 /// More than this is a picture or a file, and passes unread.
 const BIG: u64 = 262144
 
-struct Context { id: u64, origin: str }
+/// `name` is empty for the page itself, and "blood:ID" where an extension's scripts run beside it.
+struct Context { id: u64, origin: str, name: str, frame: str, ready: bool }
 
 /// A page that the owner looks at. `mine` is this program's own session with it.
-struct Tab { target: str, mine: str, owner: str, contexts: Vec<Context> }
+/// `addon` is the extension whose background part this is; the owner does not see such a tab.
+struct Tab { target: str, mine: str, owner: str, contexts: Vec<Context>, n: u64, url: str, addon: str, wide: bool, shared: bool }
 
 struct Waiting { id: u64, target: str, raw: str }
 
@@ -44,6 +46,26 @@ pub struct App {
     asking: Option<Asking>,
     wrong: u32,
     locked_until: u64,
+    /// Extensions: see wire.blood.
+    home: str,
+    shelf: stick.addons.Shelf,
+    addons: Vec<stick.addons.Addon>,
+    pending: Option<stick.addons.Item>,
+    jobs: Vec<Job>,
+    secret: str,
+    shim: str,
+    manager: str,
+    /// News about new tabs, while it is not known which are the owner's.
+    held: Vec<str>,
+    session_store: Vec<(str, str)>,
+    serial: u64,
+    front: str,
+    errands: Vec<Errand>,
+    light: bool,
+    /// The owner's own questions for all tabs.
+    listing: Vec<u64>,
+    /// What went wrong with the last extension, in plain words.
+    problem: str,
 }
 
 fn q(s: str) -> str { std.json.encode(s) }
@@ -210,6 +232,25 @@ fn from_owner(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock,
                 }
             }
         }
+        if text.contains("\"Page.startScreencast\"") || text.contains("\"Page.bringToFront\"") {
+            let session = word(std.json.Value.parse(text) catch { _ => .Null }, "sessionId")
+            if app.tabs.find_index({ t => t.owner == session && session != "" }) is .Some(i) { app.front = app.tabs[i].target.clone() }
+        }
+        if text.contains("\"Target.getTargets\"") { app.listing.push(number(std.json.Value.parse(text) catch { _ => .Null }, "id")) }
+        // The light engine has one list of what to hold back for all who look at a tab, so after
+        // the owner changed it, this program's own part has to be put back.
+        if app.light && text.contains("\"Fetch.") {
+            let v = std.json.Value.parse(text) catch { _ => .Null }
+            let session = word(v, "sessionId")
+            if word(v, "method") == "Fetch.enable" || word(v, "method") == "Fetch.disable" {
+                if app.tabs.find_index({ t => t.owner == session && session != "" }) is .Some(i) {
+                    app.tabs[i].shared = word(v, "method") == "Fetch.enable"
+                    let _ = Relay.send(ENGINE, text)
+                    if !app.tabs[i].shared { watch(mut app, app.tabs[i].mine.clone(), app.tabs[i].wide) }
+                    return
+                }
+            }
+        }
         if app.asking is .Some(a) && text.contains("\"Page.handleJavaScriptDialog\"") {
             let v = std.json.Value.parse(text) catch { _ => .Null }
             let owner = if tab_of(app, a.mine) is .Some(i) { app.tabs[i].owner.clone() } else { "" }
@@ -236,7 +277,9 @@ fn heard(mut app: App, session: str, v: std.json.Value) needs { Relay, std.sys.F
     match word(v, "method") {
         "Runtime.executionContextCreated" => {
             let c = inner(params, "context")
-            app.tabs[i].contexts.push(Context { id: number(c, "id"), origin: word(c, "origin") })
+            let aux = inner(c, "auxData")
+            let name = if aux.get_view("isDefault") is .Some(d) { if d.as_bool() ?? false { "" } else { word(c, "name") } } else { word(c, "name") }
+            app.tabs[i].contexts.push(Context { id: number(c, "id"), origin: word(c, "origin"), name, frame: word(aux, "frameId"), ready: false })
         }
         "Runtime.executionContextDestroyed" => {
             let id = number(params, "executionContextId")
@@ -247,7 +290,17 @@ fn heard(mut app: App, session: str, v: std.json.Value) needs { Relay, std.sys.F
             app.tabs[i].contexts = []
             gone = if app.asking is .Some(a) { a.mine == session } else { false }
         }
-        "Runtime.bindingCalled" => { if word(params, "name") == BINDING { begin(mut app, session, params) } }
+        "Runtime.bindingCalled" => {
+            if word(params, "name") == BINDING { begin(mut app, session, params) }
+            else if word(params, "name") == ADDON { called(mut app, session, params) }
+        }
+        "Fetch.requestPaused" => paused(mut app, session, params)
+        "Page.frameNavigated" => {
+            let f = inner(params, "frame")
+            if word(f, "parentId") == "" { arrived(mut app, session, word(f, "url")) }
+        }
+        "Page.navigatedWithinDocument" => { if word(params, "frameId") == app.tabs[i].target { app.tabs[i].url = word(params, "url") } }
+        "Page.loadEventFired" => moved(mut app, session, "complete")
         _ => {}
     }
     if gone { hide(app); app.asking = .None }
@@ -255,23 +308,42 @@ fn heard(mut app: App, session: str, v: std.json.Value) needs { Relay, std.sys.F
 
 fn from_engine(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock } {
     let mine = text.starts_with("{\"id\":1") && text.len() > 16 && text.byte(15) >= '0' && text.byte(15) <= '9'
+    if app.light && !mine && text.contains("\"Fetch.requestPaused\"") && text.contains(".blood/") {
+        let v = std.json.Value.parse(text) catch { _ => .Null }
+        let u = std.url.parse(word(inner(inner(v, "params"), "request"), "url")) catch { _ => { let _ = Relay.send(OWNER, text); return } }
+        if u.host.ends_with(".blood") && tab_of(app, word(v, "sessionId")) is .None { return }
+    }
     if text.len() >= BIG && !mine { let _ = Relay.send(OWNER, text); return }
     let ours = mine
     for t in app.tabs { if !ours && text.contains(t.mine) { ours = true } }
     let attach = !app.attaching.is_empty() || !app.waiting.is_empty()
-    if !ours && !attach { let _ = Relay.send(OWNER, text); return }
+    let hides = (!app.addons.is_empty() || !app.jobs.is_empty()) && text.contains("\"Target.target")
+    if !app.listing.is_empty() && text.contains("\"targetInfos\"") {
+        let v = std.json.Value.parse(text) catch { _ => .Null }
+        if app.listing.contains(number(v, "id")) {
+            let id = number(v, "id")
+            app.listing.retain { x => x != id }
+            let all = inner(inner(v, "result"), "targetInfos")
+            let out: Vec<str> = []
+            for i in 0..all.len() { if all.at_view(i) is .Some(t) { if app.tabs.find_index({ x => x.addon != "" && x.target == word(t, "targetId") }) is .None { out.push(t.encode()) } } }
+            let _ = Relay.send(OWNER, "{\"id\":$id,\"result\":{\"targetInfos\":[${std.text.join(out, ",")}]}}")
+            return
+        }
+    }
+    if !ours && !attach && !hides { let _ = Relay.send(OWNER, text); return }
     let v = std.json.Value.parse(text) catch { _ => { let _ = Relay.send(OWNER, text); return } }
     let id = number(v, "id")
     if id > MINE {
+        if app.jobs.find_index({ j => j.id == id }) is .Some(j) {
+            let job = app.jobs.remove(j) catch { _ => return }
+            finished(mut app, job, v)
+            return
+        }
         let .Some(w) = app.waiting.find_index({ x => x.id == id }) else { return }
         let job = app.waiting.remove(w) catch { _ => return }
         let session = word(inner(v, "result"), "sessionId")
         if session != "" {
-            app.tabs.push(Tab { target: job.target.clone(), mine: session.clone(), owner: "", contexts: [] })
-            let _ = command(mut app, session, "Runtime.enable", "{}")
-            let _ = command(mut app, session, "Runtime.addBinding", "{\"name\":\"$BINDING\"}")
-            let _ = command(mut app, session, "Page.enable", "{}")
-            let _ = command(mut app, session, "Page.addScriptToEvaluateOnNewDocument", "{\"source\":${q(app.page)},\"runImmediately\":true}")
+            join(mut app, job.target, session, "")
         }
         let _ = Relay.send(ENGINE, job.raw)
         return
@@ -279,6 +351,10 @@ fn from_engine(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock
     let session = word(v, "sessionId")
     if tab_of(app, session) is .Some(_) { heard(mut app, session, v); return }
     let method = word(v, "method")
+    if method.starts_with("Target.target") {
+        if app.jobs.find_index({ j => j.kind is .Make }) is .Some(_) { app.held.push(text.clone()); return }
+        if behind(app, v) { return }
+    }
     if method == "Target.attachedToTarget" || method == "Target.detachedFromTarget" {
         let p = inner(v, "params")
         let which = word(p, "sessionId")
@@ -338,11 +414,18 @@ pub fn main() -> u8 {
         if args.len() > 0 && (args[0] == "--version" || args[0] == "--help") { Relay.become(line(engine, args)); return 1 }
         let page = std.sys.Fs.read_text("$folder/page.js") catch { _ => "" }
         let home = std.sys.Env.var("HOME") ?? "/tmp"
-        let app = App { page, file: "$home/passkeys.json", last: 0, waiting: [], attaching: [], tabs: [], asking: .None, wrong: 0, locked_until: 0 }
+        let secret = stick.keys.b64(std.sys.Random.bytes(32) catch { _ => { std.sys.Stdio.eprintln("Blood Browser found no random numbers"); return 1 } })
+        let app = App {
+            page, file: "$home/passkeys.json", last: 0, waiting: [], attaching: [], tabs: [], asking: .None, wrong: 0, locked_until: 0,
+            shelf: stick.addons.load(home), addons: [], pending: .None, jobs: [], secret,
+            shim: std.sys.Fs.read_text("$folder/addon.js") catch { _ => "" }, manager: std.sys.Fs.read_text("$folder/manager.html") catch { _ => "" },
+            held: [], session_store: [], serial: 0, front: "", errands: [], light, listing: [], problem: "", home,
+        }
         if Relay.start(line(engine, switches(args, light))) == 0 {
             std.sys.Stdio.eprintln("Blood Browser could not start its engine")
             return 1
         }
+        for i in app.shelf.items.clone() { if i.on { switch_on(mut app, i) } }
         let buf: Vec<u8> = Vec.filled(65536, 0)
         while true {
             let who: i32 = 0

@@ -1,0 +1,22 @@
+namespace stick.addons
+
+fn on(p: str, u: str) -> bool { covers([p.clone()], u) }
+
+test "match patterns" {
+    assert on("<all_urls>", "https://a.example/x")
+    assert on("*://*.a.example/*", "https://b.a.example/x?y=1") && on("*://*.a.example/*", "http://a.example/")
+    assert !on("*://*.a.example/*", "https://nota.example/") && !on("https://a.example/*", "http://a.example/")
+    assert on("https://a.example/*/end", "https://a.example/one/two/end") && !on("https://a.example/one", "https://a.example/one/two")
+    assert !on("<all_urls>", "file:///etc/passwd") && !on("nonsense", "https://a.example/")
+}
+
+test "names stay inside" {
+    assert safe("a/b.js") && !safe("../b") && !safe("a/../../b") && !safe("/etc/passwd") && !safe("")
+    assert slug("Dark Reader!") == "dark-reader" && slug("../..") == "extension"
+}
+
+test "storage changes" {
+    let set = std.json.Value.parse("{\"b\":2,\"c\":[3]}") catch { _ => .Null }
+    assert changed("{\"a\":1,\"b\":1,\"d\":4}", set, ["d"]) == "{\"a\":1,\"b\":2,\"c\":[3]}"
+    assert changed("", set, []) == "{\"b\":2,\"c\":[3]}"
+}

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Extensions</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, "Liberation Sans", sans-serif; }
+  body { max-width: 42rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.5rem; margin: 0 0 .25rem; } h2 { font-size: 1.1rem; margin: 0; }
+  p { margin: .5rem 0; } ul { margin: .25rem 0; padding-left: 1.25rem; }
+  form { display: flex; gap: .5rem; margin: 1rem 0; }
+  input { flex: 1; min-width: 0; } input, button { font: inherit; padding: .5rem .75rem; border-radius: .5rem; border: 1px solid #8888; }
+  button { cursor: pointer; } .main { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+  .card { border: 1px solid #8886; border-radius: .75rem; padding: 1rem; margin: .75rem 0; }
+  .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-top: .75rem; } .quiet { opacity: .7; }
+</style>
+<h1>Extensions</h1>
+<p class="quiet">Paste the address of an extension's page in the Chrome, Edge or Firefox store.</p>
+<form id="add"><input id="link" type="url" required placeholder="https://addons.mozilla.org/firefox/addon/…" aria-label="Address in a store"><button class="main">Get</button></form>
+<p id="said" role="status"></p>
+<section id="ask" class="card" hidden><h2></h2><p>It may:</p><ul id="asks"></ul><ul id="notes" class="quiet"></ul><div class="row"><button id="yes" class="main">Add</button><button id="no">Cancel</button></div></section>
+<div id="list"></div>
+<script>
+  const key = KEY, $ = (s) => document.querySelector(s), say = (t) => ($("#said").textContent = t);
+  const ask = async (op, more = {}) => (await fetch("/__call", { method: "POST", body: JSON.stringify({ ...more, op, key }) })).json();
+  const el = (tag, textContent, more = {}) => Object.assign(document.createElement(tag), { textContent, ...more });
+  const words = {
+    "<all_urls>": "Read and change everything on every website", tabs: "See your open tabs", history: "Read your history", cookies: "Read and change cookies", downloads: "Manage your downloads",
+    webRequest: "Watch web requests", scripting: "Run scripts on the websites it may use", storage: "Store its own data", activeTab: "Read and change the page you use it on", unlimitedStorage: "Store as much data as it wants", contextMenus: "Add menu entries",
+  };
+  const plain = (p) => words[p] ?? (/^(\*|https?):\/\/\*\/\*$/.test(p) ? words["<all_urls>"] : p.includes("://") ? "Read and change pages at " + p : p);
+  const find = (link) => {
+    const u = new URL(link), id = u.pathname.match(/(?:^|\/)([a-p]{32})(?:\/|$)/)?.[1], v = "151.0.0.0";
+    if (id && /(^|\.)google\.com$/.test(u.hostname)) return `https://clients2.google.com/service/update2/crx?response=redirect&prodversion=${v}&acceptformat=crx2,crx3&x=${encodeURIComponent(`id=${id}&uc`)}`;
+    if (id && u.hostname === "microsoftedge.microsoft.com") return `https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&prodversion=${v}&x=${encodeURIComponent(`id=${id}&installsource=ondemand&uc`)}`;
+    const slug = u.hostname === "addons.mozilla.org" && u.pathname.match(/\/addon\/([^/]+)/)?.[1];
+    if (slug) return `https://addons.mozilla.org/firefox/downloads/latest/${slug}/latest.xpi`;
+    if (/\.(xpi|crx|zip)$/.test(u.pathname)) return u.href;
+    throw new Error("That is not the address of an extension.");
+  };
+  const show = (s) => {
+    const p = s.pending;
+    $("#ask").hidden = !p;
+    if (p) {
+      $("#ask h2").textContent = `Add ${p.name} ${p.version}?`;
+      const all = [...new Set(p.asks.map(plain))];
+      $("#asks").replaceChildren(...(all.length ? all : ["Do nothing special"]).map((t) => el("li", t)));
+      $("#notes").replaceChildren(...p.notes.map((t) => el("li", t)));
+    }
+    $("#list").replaceChildren(...s.items.map((i) => {
+      const card = el("div", "", { className: "card" }), row = el("div", "", { className: "row" });
+      card.append(el("h2", i.name), el("div", `Version ${i.version}${i.on ? "" : ", switched off"}`, { className: "quiet" }), row);
+      const page = (name, path) => path && i.on && row.append(el("button", name, { onclick: () => (location.href = `https://${i.id}.ext.blood/${path.replace(/^\//, "")}`) }));
+      page("Open", i.popup); page("Options", i.options);
+      row.append(el("button", i.on ? "Switch off" : "Switch on", { onclick: () => act("switch", i.id) }), el("button", "Remove", { onclick: () => act("remove", i.id) }));
+      return card;
+    }));
+    if (!s.ok) say("That could not be saved. The storage may be full.");
+  };
+  const act = async (op, id) => { say(""); show(await ask(op, { id })); if (op !== "list") say("Reload open pages to see the change."); };
+  $("#add").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const url = find($("#link").value.trim());
+      say("Getting the extension…");
+      let s = await ask("get", { url });
+      if (s.fetch) { await fetch(url, { mode: "no-cors", credentials: "omit" }); s = await ask("list"); }
+      show(s);
+      say(s.pending ? "" : s.problem || "The store did not give out an extension at that address.");
+    } catch (x) { say(x instanceof TypeError ? "That did not work. Check the address and the connection." : x.message); }
+  });
+  $("#yes").addEventListener("click", () => act("agree"));
+  $("#no").addEventListener("click", () => ($("#ask").hidden = true));
+  act("list");
+</script>
+</html>
