@@ -10,7 +10,8 @@ curl -fsSL "$site/index.json" -o out/index.json
 set -- $(python3 - "$platform" <<'PY'
 import json, sys
 builds = json.load(open("out/index.json"))[sys.argv[1]]["versions"]
-for v in builds:  # newest first
+number = lambda v: [int(n) for n in v["chromium_version"].split(".")]
+for v in sorted(builds, key=number, reverse=True):
     if v.get("channel") == "stable":
         for f in v["files"]:
             if f["type"] == "minimal":
@@ -20,10 +21,10 @@ raise SystemExit("no stable build for " + sys.argv[1])
 PY
 )
 echo "Getting $1"
-curl -fsSL "$site/$(printf %s "$1" | sed 's/+/%2B/g')" -o out/engine.tar.bz2
-echo "$2  out/engine.tar.bz2" | sha1sum -c -
+curl -fsSL "$site/$(printf %s "$1" | sed 's/+/%2B/g')" -o out/engine.tar
+echo "$2  out/engine.tar" | sha1sum -c -
 rm -rf out/engine out/unpacked
 mkdir -p out/engine out/unpacked
-tar -xjf out/engine.tar.bz2 -C out/unpacked --strip-components=1
+tar -xf out/engine.tar -C out/unpacked --strip-components=1
 cp -r out/unpacked/Release/. out/unpacked/Resources/. out/engine/
-rm -rf out/unpacked out/engine.tar.bz2 out/index.json
+rm -rf out/unpacked out/engine.tar out/index.json
