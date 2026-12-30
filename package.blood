@@ -5,11 +5,12 @@ Package {
     caps: [.Fs, .Env, .Stdio, .Clock, .Random]
     ffi: Ffi {
         symbols: ["bb_*"]
-        linux: Link {
+        common: Link {
             c_sources: ["native/shim.c"]
             include_dirs: ["cef"]
-            libs: ["dl"]
         }
+        linux: Link { libs: ["dl"] }
+        windows: Link { libs: ["user32"] }
     }
     deps: [Dep { name: "zip", source: .Blood }]
 }

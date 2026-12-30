@@ -1,10 +1,10 @@
-// Starts out/blood-browser and uses it like a person would. Needs a display (xvfb-run) and Node 22.
+// Starts out/blood-browser and uses it like a person would. Needs Node 22, and on Linux a display (xvfb-run).
 // node tests/browser.mjs [link or file of an extension]...
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import assert from "node:assert";
 
 const PORT = 9333, APP = "chrome-extension://nnlaabjdbdamdbaocdakhjlmciogamjo/extensions.html";
@@ -41,10 +41,18 @@ const site = createServer((q, r) => r.setHeader("content-type", "text/html").end
 await new Promise((r) => site.once("listening", r));
 const local = `http://127.0.0.1:${site.address().port}/`;
 
-const browser = spawn(resolve("out/blood-browser"), [], {
+const browser = spawn(resolve(process.platform === "win32" ? "out/blood-browser.exe" : "out/blood-browser"), [], {
   stdio: ["ignore", "ignore", "inherit"],
-  env: { ...process.env, BLOOD_BROWSER_HOME: mkdtempSync(tmpdir() + "/bb-"), BLOOD_BROWSER_SWITCHES: `disable-gpu;password-store=basic;remote-debugging-port=${PORT}` },
+  env: { ...process.env, BLOOD_BROWSER_HOME: mkdtempSync(join(tmpdir(), "bb-")), BLOOD_BROWSER_SWITCHES: `disable-gpu;password-store=basic;remote-debugging-port=${PORT}` },
 });
+// After a restart on Windows the browser is another process.
+let pid = browser.pid;
+const lives = () => { try { return process.kill(pid, 0); } catch { return false; } };
+async function find() {
+  const { webSocketDebuggerUrl } = await fetch(`http://127.0.0.1:${PORT}/json/version`).then((r) => r.json());
+  const { result } = await (await connect(webSocketDebuggerUrl)).call("SystemInfo.getProcessInfo");
+  pid = result.processInfo.find((p) => p.type === "browser").id;
+}
 try {
   const start = await page("newtab");
   console.log("engine", (await fetch(`http://127.0.0.1:${PORT}/json/version`).then((r) => r.json())).Browser);
@@ -76,6 +84,7 @@ try {
     await p.run(`setTimeout(() => $("#restart").click(), 100)`);
     await until("stop", async () => !(await list()).length);
     p = await page("extensions.html");
+    await find();
     const on = await until("extensions", async () => {
       const l = await p.run(`chrome.management?.getAll().then((l) => l.filter((e) => e.enabled).map((e) => e.name))`);
       return l && names.every((n) => l.includes(n)) && l;
@@ -98,12 +107,19 @@ try {
     await until("blocked ad", () => web.events.some((e) => e.method === "Network.loadingFailed" && e.params.errorText === "net::ERR_BLOCKED_BY_CLIENT"));
     console.log("uBlock Origin Lite blocks an ad");
   }
-  const gone = new Promise((r) => browser.once("exit", r));
+  if (process.env.SHOT) await new Promise((r) => spawn(process.env.SHOT, { shell: true, stdio: "inherit" }).once("exit", r));
+  if (process.platform === "win32") {
+    await p.run(`chrome.tabs.create({ url: "chrome://sandbox" })`);
+    const box = await page("chrome://sandbox");
+    await until("sandbox table", async () => (await box.run(`document.body.innerText`))?.includes("Renderer"));
+    console.log(await box.run(`document.body.innerText`));
+  }
   await p.run(`setTimeout(() => chrome.windows.getAll().then((l) => l.forEach((w) => chrome.windows.remove(w.id))), 100)`);
-  assert.equal(await Promise.race([gone, wait(15000).then(() => "still running")]), 0);
+  await until("the end", () => !lives(), 15000);
+  if (pid === browser.pid) assert.equal(browser.exitCode, 0);
   console.log("closed cleanly");
 } finally {
-  browser.kill("SIGKILL");
+  if (lives()) process.kill(pid, "SIGKILL");
   site.close();
 }
 process.exit(process.exitCode ?? 0);

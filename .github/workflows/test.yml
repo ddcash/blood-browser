@@ -28,3 +28,38 @@ jobs:
           xvfb-run -a node tests/browser.mjs
           https://addons.mozilla.org/en-US/firefox/addon/darkreader/
           https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run: { shell: bash }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Get Blood
+        run: |
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip -o "$RUNNER_TEMP/blood.zip"
+          echo "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b  $RUNNER_TEMP/blood.zip" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood" && unzip -q "$RUNNER_TEMP/blood.zip" -d "$RUNNER_TEMP/blood"
+          blood=$(find "$RUNNER_TEMP/blood" -name blood.exe | head -1)
+          cygpath -w "$(dirname "$blood")" >> "$GITHUB_PATH"
+      - run: blood test
+      - run: tools/build.sh
+      - run: tools/get-engine.sh
+      - run: ls -l out
+      - name: Extensions from the real stores
+        timeout-minutes: 6
+        env: { SHOT: "pwsh -File tests/shot.ps1 shot.png" }
+        run: >
+          node tests/browser.mjs
+          https://addons.mozilla.org/en-US/firefox/addon/darkreader/
+          https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh
+      - name: What the screen shows
+        if: failure()
+        run: pwsh -File tests/shot.ps1 failed.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-screen, path: "*.png", retention-days: 5 }

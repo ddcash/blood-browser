@@ -28,6 +28,7 @@ extern service Engine {
     fn stop() = "bb_stop"
     fn folder(mut buf: [u8]) -> i64 = "bb_folder"
     fn again() = "bb_again"
+    fn say(text: [u8]) = "bb_say"
 }
 
 @derive(std.Json)
@@ -51,7 +52,8 @@ struct App {
 }
 
 fn home_folder() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("BLOOD_BROWSER_HOME") is .Some(h) { return h }
+    if std.sys.Env.var("BLOOD_BROWSER_HOME") is .Some(h) { return h.replace("\\", "/") }
+    if std.sys.Env.var("LOCALAPPDATA") is .Some(d) { return "${d.replace("\\", "/")}/BloodBrowser" }
     if std.sys.Env.var("XDG_DATA_HOME") is .Some(d) { return "$d/blood-browser" }
     let user = std.sys.Env.var("HOME") ?? "/tmp"
     "$user/.local/share/blood-browser"
@@ -123,7 +125,8 @@ fn answer(mut app: App, method: str, url: str, body: [u8]) -> (i32, str) needs {
 fn switches(app: App, folder: str) -> str needs { std.sys.Env } {
     let load: Vec<str> = ["${app.home}/app", "$folder/ui/theme"]
     for f in bb.shelf.folders(app.home, app.shelf) { load.push(f.clone()) }
-    let joined = std.text.join(load, ",")
+    let all = std.text.join(load, ",")
+    let joined = if std.os.target() is .Windows { all.replace("/", "\\") } else { all }
     let out = "no-first-run\nno-default-browser-check\nload-extension=$joined"
     if (std.sys.Env.var("BLOOD_BROWSER_RESTORE") ?? "") != "" { out.push("\nrestore-last-session") }
     if std.sys.Env.var("BLOOD_BROWSER_SWITCHES") is .Some(more) {
@@ -172,44 +175,52 @@ fn run(mut app: App) needs { Engine, std.sys.Fs } {
     }
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.Host, Engine } {
-        let args = std.os.args()
-        if args.len() > 0 && args[0] == "--version" {
-            let _ = try std.sys.Stdio.write_out("Blood Browser $VERSION\n")
-            return 0
-        }
-        if args.len() > 0 && args[0] == "--help" {
-            let _ = try std.sys.Stdio.write_out(HELP)
-            return 0
-        }
-        let spot: Vec<u8> = Vec.filled(4096, 0)
-        let n = Engine.folder(mut spot)
-        if n < 1 { return 2 }
-        let folder = std.text.from_utf8_slice(spot[0..n.to_u64()]) catch { _ => return 2 }
-        let home = home_folder()
-        let engine = std.sys.Env.var("BLOOD_BROWSER_ENGINE") ?? "$folder/engine"
-        let secret = std.sys.Random.bytes(24) catch { _ => return 2 }
-        let key = std.enc.hex_str(secret)
-        let app = App { key: key.clone(), home: home.clone(), compat: std.sys.Fs.read_text("$folder/ui/compat.js") catch { _ => "" }, shelf: bb.shelf.load(home), pending: .None, changed: false, restart: false, sandbox: std.sys.Env.var("BLOOD_BROWSER_NO_SANDBOX") is .None }
-
-        // The engine starts this same program again for its helpers.
-        let code = Engine.enter(engine, switches(app, folder))
-        if code >= 0 { return code.to_u8() }
-        if code != 0 - 1 {
-            std.sys.Stdio.eprintln("Blood Browser's engine is missing or does not fit. It belongs in $engine")
-            return 2
-        }
-        if (try std.sys.Fs.make_dir_all("$home/profile")).is_err() || (try lay_out(folder, home, key)).is_err() {
-            std.sys.Stdio.eprintln("Blood Browser cannot write to $home")
-            return 2
-        }
-        if Engine.start(engine, "$home/profile", if app.sandbox { 1 } else { 0 }) == 0 { return 0 }
-        let first = if args.len() > 0 && !args[0].starts_with("-") { args[0].clone() } else { "chrome://newtab" }
-        if Engine.open(first) == 0 { return 2 }
-        run(mut app)
-        Engine.stop()
-        if app.restart { Engine.again() }
-        0
+fn browse() -> i32 needs { Engine, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
+    let args = std.os.args()
+    if args.len() > 0 && args[0] == "--version" {
+        let _ = try std.sys.Stdio.write_out("Blood Browser $VERSION\n")
+        return 0
     }
+    if args.len() > 0 && args[0] == "--help" {
+        let _ = try std.sys.Stdio.write_out(HELP)
+        return 0
+    }
+    let spot: Vec<u8> = Vec.filled(4096, 0)
+    let n = Engine.folder(mut spot)
+    if n < 1 { return 2 }
+    let folder = (std.text.from_utf8(spot[0..n.to_u64()].to_vec()) catch { _ => return 2 }).replace("\\", "/")
+    let home = home_folder()
+    let engine = std.sys.Env.var("BLOOD_BROWSER_ENGINE") ?? "$folder/engine"
+    let secret = std.sys.Random.bytes(24) catch { _ => return 2 }
+    let key = std.enc.hex_str(secret)
+    let app = App { key: key.clone(), home: home.clone(), compat: std.sys.Fs.read_text("$folder/ui/compat.js") catch { _ => "" }, shelf: bb.shelf.load(home), pending: .None, changed: false, restart: false, sandbox: std.sys.Env.var("BLOOD_BROWSER_NO_SANDBOX") is .None }
+
+    // The engine starts this same program again for its helpers.
+    let code = Engine.enter(engine, switches(app, folder))
+    if code >= 0 { return code }
+    if code != 0 - 1 {
+        Engine.say("Blood Browser's engine is missing or does not fit. It belongs in $engine")
+        return 2
+    }
+    if (try std.sys.Fs.make_dir_all("$home/profile")).is_err() || (try lay_out(folder, home, key)).is_err() {
+        Engine.say("Blood Browser cannot write to $home")
+        return 2
+    }
+    if Engine.start(engine, "$home/profile", if app.sandbox { 1 } else { 0 }) == 0 { return 0 }
+    let first = if args.len() > 0 && !args[0].starts_with("-") { args[0].clone() } else { "chrome://newtab" }
+    if Engine.open(first) == 0 { return 2 }
+    run(mut app)
+    Engine.stop()
+    if app.restart { Engine.again() }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Engine } { (browse() % 256).to_u8() }
+}
+
+/// On Windows the program is a DLL. See RunWinMain in native/shim.c.
+@export("bb_main")
+pub fn from_windows() -> i32 {
+    provide { std.sys.Host, Engine } { browse() }
 }
