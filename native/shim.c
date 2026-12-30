@@ -19,7 +19,6 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
-#include "include/cef_sandbox_win.h"
 #else
 #include <dlfcn.h>
 #include <pthread.h>
@@ -71,7 +70,7 @@ static void nap(int32_t ms) { MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)ms, QS
 static HINSTANCE instance;
 static void *box;
 int32_t bb_main(void);
-__declspec(dllexport) int RunWinMain(HINSTANCE h, LPWSTR line, int show, void *sandbox, cef_version_info_t *version) {
+__declspec(dllexport) int RunWinMain(HINSTANCE h, LPWSTR line, int show, void *sandbox, void *version) {
   (void)line; (void)show; (void)version;
   instance = h; box = sandbox;
   return bb_main();
