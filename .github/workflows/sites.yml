@@ -50,8 +50,8 @@ jobs:
           cp ../tests/sites/bloodengine /tmp/b/blood-engine && ln -s blood-engine /tmp/b/engine && ln -s "$shell" /tmp/c/engine
           for f in b c; do REAL=1 BLOOD_BROWSER_FOLDER=/tmp/$f node tests/passkeys.mjs /tmp/stick 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || bad=1; done
           for k in two three; do
-            KIND=$k BLOOD_BROWSER_FOLDER=/tmp/b node tests/extensions.mjs /tmp/stick || bad=1
-            PLAIN=1 KIND=$k BLOOD_BROWSER_FOLDER=/tmp/c node tests/extensions.mjs /tmp/stick || bad=1
+            REAL=1 KIND=$k BLOOD_BROWSER_FOLDER=/tmp/b node tests/extensions.mjs /tmp/stick || bad=1
+            REAL=1 PLAIN=1 KIND=$k BLOOD_BROWSER_FOLDER=/tmp/c node tests/extensions.mjs /tmp/stick || bad=1
           done
           test -z "${bad:-}"
       - name: Pictures, as text in the log
