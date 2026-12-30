@@ -59,13 +59,16 @@ pub struct App {
     held: Vec<str>,
     session_store: Vec<(str, str)>,
     serial: u64,
-    front: str,
+    /// The tabs that the owner looked at, the last one at the end.
+    fronts: Vec<str>,
     errands: Vec<Errand>,
     light: bool,
     /// The owner's own questions for all tabs.
     listing: Vec<u64>,
     /// What went wrong with the last extension, in plain words.
     problem: str,
+    /// New tabs of the owner for this browser's own addresses: its command, and where they go.
+    opening: Vec<(u64, str)>,
 }
 
 fn q(s: str) -> str { std.json.encode(s) }
@@ -234,7 +237,20 @@ fn from_owner(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock,
         }
         if text.contains("\"Page.startScreencast\"") || text.contains("\"Page.bringToFront\"") {
             let session = word(std.json.Value.parse(text) catch { _ => .Null }, "sessionId")
-            if app.tabs.find_index({ t => t.owner == session && session != "" }) is .Some(i) { app.front = app.tabs[i].target.clone() }
+            if app.tabs.find_index({ t => t.owner == session && session != "" }) is .Some(i) {
+                let target = app.tabs[i].target.clone()
+                app.fronts.retain { t => t != target }
+                app.fronts.push(target)
+            }
+        }
+        if text.contains("\"Target.createTarget\"") && text.contains(".blood") {
+            let v = std.json.Value.parse(text) catch { _ => .Null }
+            let url = word(inner(v, "params"), "url")
+            if word(v, "method") == "Target.createTarget" && origin_of(url).ends_with(".blood") {
+                app.opening.push((number(v, "id"), url.clone()))
+                let _ = Relay.send(ENGINE, text.replace(q(url), "\"about:blank\""))
+                return
+            }
         }
         if text.contains("\"Target.getTargets\"") { app.listing.push(number(std.json.Value.parse(text) catch { _ => .Null }, "id")) }
         // The light engine has one list of what to hold back for all who look at a tab, so after
@@ -318,6 +334,16 @@ fn from_engine(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock
     for t in app.tabs { if !ours && text.contains(t.mine) { ours = true } }
     let attach = !app.attaching.is_empty() || !app.waiting.is_empty()
     let hides = (!app.addons.is_empty() || !app.jobs.is_empty()) && text.contains("\"Target.target")
+    if !app.opening.is_empty() && text.contains("\"targetId\"") {
+        let v = std.json.Value.parse(text) catch { _ => .Null }
+        let id = number(v, "id")
+        if app.opening.find_index({ o => o.0 == id && word(v, "method") == "" }) is .Some(i) {
+            let (_, url) = app.opening.remove(i) catch { _ => return }
+            enter(mut app, word(inner(v, "result"), "targetId"), url)
+            let _ = Relay.send(OWNER, text)
+            return
+        }
+    }
     if !app.listing.is_empty() && text.contains("\"targetInfos\"") {
         let v = std.json.Value.parse(text) catch { _ => .Null }
         if app.listing.contains(number(v, "id")) {
@@ -343,7 +369,7 @@ fn from_engine(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock
         let job = app.waiting.remove(w) catch { _ => return }
         let session = word(inner(v, "result"), "sessionId")
         if session != "" {
-            join(mut app, job.target, session, "")
+            if app.tabs.find_index({ t => t.target == job.target }) is .None { join(mut app, job.target, session, "") }
         }
         let _ = Relay.send(ENGINE, job.raw)
         return
@@ -419,7 +445,7 @@ pub fn main() -> u8 {
             page, file: "$home/passkeys.json", last: 0, waiting: [], attaching: [], tabs: [], asking: .None, wrong: 0, locked_until: 0,
             shelf: stick.addons.load(home), addons: [], pending: .None, jobs: [], secret,
             shim: std.sys.Fs.read_text("$folder/addon.js") catch { _ => "" }, manager: std.sys.Fs.read_text("$folder/manager.html") catch { _ => "" },
-            held: [], session_store: [], serial: 0, front: "", errands: [], light, listing: [], problem: "", home,
+            held: [], session_store: [], serial: 0, fronts: [], errands: [], light, listing: [], problem: "", opening: [], home,
         }
         if Relay.start(line(engine, switches(args, light))) == 0 {
             std.sys.Stdio.eprintln("Blood Browser could not start its engine")

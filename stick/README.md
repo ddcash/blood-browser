@@ -1,6 +1,6 @@
 # Blood Browser for the OpenStick
 
-A small program in Blood that the web console starts instead of `chromium-headless-shell`. It passes the console's commands to a light engine and adds passkeys. The console itself is not changed.
+A small program in Blood that the web console starts instead of `chromium-headless-shell`. It passes the console's commands to a light engine and adds passkeys and extensions. The console itself is not changed.
 
 | Engine | Blank page | GitHub's start page | Video |
 |---|---|---|---|
@@ -25,14 +25,25 @@ The browser must have been installed in the web console once, which makes its ac
 - The question is an ordinary page prompt, so a website could imitate it. Only type the PIN when you just asked to sign in, and use it for nothing else.
 - They work on the page itself, not inside a frame from another site, and are not offered in a form's suggestions.
 
+## Extensions
+
+Open `https://extensions.blood/` in the console's browser. This address exists only inside this browser. Paste the address of an extension's page in the Chrome, Edge or Firefox store, look at what it may do, and add it. "Open" shows what its button in a toolbar would show, in a new tab.
+
+Tested: Dark Reader works, from Firefox's format. SponsorBlock and uBlock Origin Lite show their pages, but were not tried on real sites.
+
+- Blocking requests does not work yet, so ad blockers do not block. Use the console's own ad blocker.
+- There are no context menus, toolbar badges, notifications or cookies for extensions, and no updates by themselves: add one again to update it.
+- An extension with a background part keeps about one more page in memory all the time.
+- With Chromium as the engine, an extension can only read from other websites with plain requests.
+
 ## Limits
 
 - Nobody has audited the light engine's security. Use Chromium for accounts that matter.
 - Google may refuse browsers of this kind.
-- No extensions yet.
+- Extensions have limits: see above.
 
 ## Build
 
 `blood build stick.main -o blood-browser` with Blood 0.0.28. For the stick add `BLOOD_CPU=generic` and `--target linux-arm64`. The engine has to be built from source with `BLOOD_CPU=generic` as well, because its ARM download needs a newer processor.
 
-Test: `BLOOD_BROWSER_FOLDER=/folder/with/engine node tests/passkeys.mjs ./blood-browser`
+Tests: `blood test`, and with `engine`, `page.js`, `addon.js` and `manager.html` in a folder, `BLOOD_BROWSER_FOLDER=/that/folder node tests/passkeys.mjs ./blood-browser` and the same with `tests/extensions.mjs`.

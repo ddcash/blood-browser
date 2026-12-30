@@ -50,7 +50,7 @@
     $("#list").replaceChildren(...s.items.map((i) => {
       const card = el("div", "", { className: "card" }), row = el("div", "", { className: "row" });
       card.append(el("h2", i.name), el("div", `Version ${i.version}${i.on ? "" : ", switched off"}`, { className: "quiet" }), row);
-      const page = (name, path) => path && i.on && row.append(el("button", name, { onclick: () => (location.href = `https://${i.id}.ext.blood/${path.replace(/^\//, "")}`) }));
+      const page = (name, path) => path && i.on && row.append(el("button", name, { onclick: () => ask("open", { id: i.id, path: path.replace(/^\//, "") }).then(() => say("It opened in a new tab.")) }));
       page("Open", i.popup); page("Options", i.options);
       row.append(el("button", i.on ? "Switch off" : "Switch on", { onclick: () => act("switch", i.id) }), el("button", "Remove", { onclick: () => act("remove", i.id) }));
       return card;

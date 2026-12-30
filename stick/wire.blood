@@ -12,6 +12,9 @@ enum Asker { World { session: str, context: u64, n: u64 }, Page { session: str, 
 enum Kind {
     Make,
     Attach { target: str },
+    /// A new tab for one of this browser's own addresses, which exist only once this program looks after it.
+    Open { url: str },
+    Enter { target: str, url: str },
     Run { who: Asker, left: u64, list: str },
     /// The body of an answer that waits: an extension from a store, or what errand `n` brings.
     Body { session: str, request: str, n: u64, head: str },
@@ -168,8 +171,16 @@ fn called(mut app: App, session: str, params: std.json.Value) needs { Relay, std
     }
 }
 
+/// The website that the owner looks at, or looked at before opening an extension's page.
+fn front(app: App) -> u64 {
+    for back in 0..app.fronts.len() {
+        let target = app.fronts[app.fronts.len() - 1 - back].clone()
+        if app.tabs.find_index({ t => t.target == target }) is .Some(i) { if !origin_of(app.tabs[i].url).ends_with(".blood") { return app.tabs[i].n } }
+    }
+    0
+}
 fn info(app: App, t: Tab, title: str) -> str {
-    "{\"id\":${t.n},\"index\":0,\"windowId\":1,\"url\":${q(t.url)},\"title\":${q(title)},\"active\":${t.target == app.front},\"highlighted\":${t.target == app.front},\"pinned\":false,\"incognito\":false,\"status\":\"complete\"}"
+    "{\"id\":${t.n},\"index\":0,\"windowId\":1,\"url\":${q(t.url)},\"title\":${q(title)},\"active\":${front(app) == t.n},\"highlighted\":${front(app) == t.n},\"pinned\":false,\"incognito\":false,\"status\":\"complete\"}"
 }
 fn spot(app: App, tab: u64, at: u64) -> str {
     let t = app.tabs[tab].clone()
@@ -271,7 +282,7 @@ fn from_page(mut app: App, a: u64, tab: u64, at: u64, v: std.json.Value, who: As
         "tabs" => job(mut app, id, .Tabs { who: who.clone() }, "", "Target.getTargets", "{}")
         "me" => reply(mut app, who, if app.tabs[tab].addon == "" { info(app, app.tabs[tab], "") } else { "null" })
         "open" => {
-            if web(url) { let _ = command(mut app, "", "Target.createTarget", "{\"url\":${q(url)}}") }
+            if web(url) { show_tab(mut app, url) }
             reply(mut app, who, "{\"id\":-1,\"url\":${q(url)}}")
         }
         "arm" => {
@@ -313,7 +324,7 @@ fn from_page(mut app: App, a: u64, tab: u64, at: u64, v: std.json.Value, who: As
         "run" => {
             let .Some(t) = to else { reply(mut app, who, "{\"error\":\"No tab with that id.\"}"); return }
             let page = app.tabs[t].url.clone()
-            let may = page_of(page) == "" && (stick.addons.covers(app.addons[a].hosts, page) || (app.addons[a].active_tab && app.tabs[t].target == app.front && web(page)))
+            let may = !origin_of(page).ends_with(".blood") && (stick.addons.covers(app.addons[a].hosts, page) || (app.addons[a].active_tab && app.tabs[t].n == front(app) && web(page)))
             if !may { reply(mut app, who, "{\"error\":\"Cannot access contents of the page. The extension must request permission to access the respective host.\"}"); return }
             let all = if v.get_view("all") is .Some(x) { x.as_bool() ?? false } else { false }
             let main = if v.get_view("main") is .Some(x) { x.as_bool() ?? false } else { false }
@@ -362,6 +373,16 @@ fn finished(mut app: App, j: Job, v: std.json.Value) needs { Relay, std.sys.Fs }
             if session == "" { return }
             join(mut app, target, session, j.addon)
             let _ = command(mut app, session, "Page.navigate", "{\"url\":\"${home_of(j.addon)}/__background\"}")
+        }
+        .Open { url } => {
+            let target = word(r, "targetId")
+            if target != "" { enter(mut app, target, url) }
+        }
+        .Enter { target, url } => {
+            let session = word(r, "sessionId")
+            if session == "" { return }
+            if app.tabs.find_index({ t => t.target == target }) is .None { join(mut app, target, session, "") }
+            let _ = command(mut app, session, "Page.navigate", "{\"url\":${q(url)}}")
         }
         .Run { who, left: _, list: _ } => {
             let wrong = inner(r, "exceptionDetails")
@@ -426,6 +447,15 @@ fn finished(mut app: App, j: Job, v: std.json.Value) needs { Relay, std.sys.Fs }
             shown(mut app, session, request, true)
         }
     }
+}
+
+fn enter(mut app: App, target: str, url: str) needs { Relay } {
+    job(mut app, "", .Enter { target: target.clone(), url: url.clone() }, "", "Target.attachToTarget", "{\"targetId\":${q(target)},\"flatten\":true}")
+}
+/// Opens a tab for the owner.
+fn show_tab(mut app: App, url: str) needs { Relay } {
+    if origin_of(url).ends_with(".blood") { job(mut app, "", .Open { url: url.clone() }, "", "Target.createTarget", "{\"url\":\"about:blank\"}") }
+    else { let _ = command(mut app, "", "Target.createTarget", "{\"url\":${q(url)}}") }
 }
 
 fn unpacked(mut app: App, raw: Vec<u8>) needs { std.sys.Fs } {
@@ -526,7 +556,7 @@ fn passing(mut app: App, tab: u64, p: std.json.Value, from: str) needs { Relay }
     let url = word(inner(p, "request"), "url")
     let code = number(p, "responseStatusCode")
     let back = code > 0 || word(p, "responseErrorReason") != ""
-    if from == MANAGER && code == 200 {
+    if from == MANAGER && code == 200 && word(p, "resourceType") != "Document" {
         job(mut app, "", .Body { session: session.clone(), request, n: 0, head: "" }, session, "Fetch.getResponseBody", go)
         return
     }
@@ -596,6 +626,8 @@ fn manage(mut app: App, session: str, request: str, frame: str, body: str) needs
                 job(mut app, "", .Load { session: session.clone(), request: request.clone(), n: 0 }, session, "Network.loadNetworkResource", how)
                 return
             }
+            // Until the tab goes elsewhere: see `arrived`.
+            if tab_of(app, session) is .Some(i) { app.tabs[i].wide = true }
             let _ = command(mut app, session, "Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"https://*.blood/*\"},{\"urlPattern\":\"https://*\",\"requestStage\":\"Response\"}]}")
         }
         "agree" => {
@@ -610,6 +642,9 @@ fn manage(mut app: App, session: str, request: str, frame: str, body: str) needs
             for i in mut app.shelf.items { if i.id == id { i.on = !i.on; now = .Some(i.clone()) } }
             ok = (try stick.addons.save(app.home, app.shelf)).is_ok()
             if now is .Some(i) { if i.on { switch_on(mut app, i) } else { switch_off(mut app, id) } }
+        }
+        "open" => {
+            if addon_of(app, id) is .Some(_) { show_tab(mut app, "${home_of(id)}/${word(v, "path")}") }
         }
         "remove" => { switch_off(mut app, id); ok = (try stick.addons.remove(app.home, mut app.shelf, id)).is_ok() }
         _ => {}

@@ -85,7 +85,10 @@ try {
   console.log("content script, style, storage, texts, messages, port and a request of the background part work");
   // The website may not load the extension's files or call for it.
   assert.equal(await shop.js("fetch('https://ext.ext.blood/back.js').then((r) => r.status, () => 'refused')"), "refused");
+  await call("Page.startScreencast", {}, shop.sessionId);
   const popup = await tab("https://ext.ext.blood/popup.html");
+  await call("Page.startScreencast", {}, popup.sessionId);
+  assert.equal(await popup.until("(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url)()"), root, "the active tab is the website");
   assert.equal(await popup.until("p.textContent !== 'wait' && p.textContent"), kind === "three" ? "title: Shop 1" : "title: Shop 1");
   console.log("its own page works");
   const { result: { targetInfos } } = await call("Target.getTargets");
@@ -94,12 +97,20 @@ try {
   const list = await tab("https://extensions.blood/");
   await list.until("document.querySelector('#list h2')?.textContent && 1");
   assert.equal(await list.js("document.querySelector('#list h2').textContent"), kind);
+  // No extension may run in the list, where it could add others.
+  assert.match(await popup.js(`(async () => { const t = (await chrome.tabs.query({})).find((t) => t.url === "https://extensions.blood/"); return chrome.scripting.executeScript({ target: { tabId: t.id }, func: () => 1 }).then(() => "ran", (e) => e.message); })()`), /Cannot access/);
   await list.js("[...document.querySelectorAll('#list button')].find((b) => b.textContent === 'Switch off').click()");
   await list.until("/switched off/.test(document.querySelector('#list').textContent)");
   await call("Page.reload", {}, shop.sessionId); await wait(700);
   assert.equal(await shop.js("document.documentElement.dataset.back ?? 'none'"), "none");
   assert.equal(JSON.parse(readFileSync(join(home, "extensions.json"))).items[0].on, false);
   console.log("the list switches it off");
+  await list.js("[...document.querySelectorAll('#list button')].find((b) => b.textContent === 'Switch on').click()"); await wait(300);
+  await list.js("[...document.querySelectorAll('#list button')].find((b) => b.textContent === 'Open').click()"); await wait(1200);
+  await call("Target.createTarget", { url: "https://extensions.blood/" }); await wait(800);
+  const urls = (await call("Target.getTargets")).result.targetInfos.map((t) => `${t.title} ${t.url}`);
+  assert.equal(urls.filter((u) => /popup.html/.test(u)).length, 2, urls.join()); assert.equal(urls.filter((u) => /^Extensions https:.*extensions.blood/.test(u)).length, 2, urls.join());
+  console.log("tabs for its pages open");
 } catch (e) { console.error(String(e.stack ?? e).slice(0, 3000)); run.kill("SIGKILL"); process.exit(1); }
 run.stdio[3].end();
 await new Promise((r) => run.once("exit", r));

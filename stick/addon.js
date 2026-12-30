@@ -40,7 +40,7 @@
   const part = (there) => new Proxy(there, {
     get: (o, k) => {
       if (k in o || typeof k !== "string" || k === "then" || k === "toJSON") return o[k];
-      return (o[k] = /^on[A-Z]/.test(k) ? new Ev() : both(() => undefined));
+      return (o[k] = /^on[A-Z]/.test(k) ? new Ev() : both(() => (/^(getAll|search|query)|List$|Rules$/.test(k) ? [] : undefined)));
     },
   });
 
