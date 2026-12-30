@@ -77,7 +77,7 @@ try {
     await until("stop", async () => !(await list()).length);
     p = await page("extensions.html");
     const on = await until("extensions", async () => {
-      const l = await p.run(`chrome.management.getAll().then((l) => l.filter((e) => e.enabled).map((e) => e.name))`);
+      const l = await p.run(`chrome.management?.getAll().then((l) => l.filter((e) => e.enabled).map((e) => e.name))`);
       return l && names.every((n) => l.includes(n)) && l;
     });
     console.log("running after the restart:", on.join(", "));
