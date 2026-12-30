@@ -1,0 +1,15 @@
+Package {
+    name: "bb"
+    version: "0.1.0"
+    entry: "bb.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Random]
+    ffi: Ffi {
+        symbols: ["bb_*"]
+        linux: Link {
+            c_sources: ["native/shim.c"]
+            include_dirs: ["cef"]
+            libs: ["dl"]
+        }
+    }
+    deps: [Dep { name: "zip", source: .Blood }]
+}

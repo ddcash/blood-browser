@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "Blood Browser",
+  "version": "0.1.0",
+  "description": "The start page and extension manager of Blood Browser.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3qefF+UACDi/VnlwZy8yqucMwZMyCiPz5Ai1p0mzzSXKUdoGjF5C5beEfT26WoIXqM7b3OiSNTwgA8daOuHmCR089hFdT8qE1QgyzsWQaYpEP6Nizyjl+xBT1Up7YvzVMwEHg6u/2aAifFzqjGlRU3mlfZAteUeWbe565YeOwLgXAIf9VdDLKm364cuG816AZcoPqq8yzbPRuVbk7AORxSP0xhyrCxJp9Vu8QcZEbZ7F+6g5ZJcIOgt8uyVCFvkEaLTWimUqj/HxKAX2FJcaAbwHizu436X2tza78Os/CUsRe1mu4QiCplvAWfTlmWa3W+fTDlK6/M1XC/tNcQ27WwIDAQAB",
+  "chrome_url_overrides": {
+    "newtab": "start.html"
+  },
+  "action": {
+    "default_title": "Blood Browser: extensions",
+    "default_icon": "icon.png"
+  },
+  "icons": {
+    "128": "icon.png"
+  },
+  "background": {
+    "service_worker": "back.js"
+  },
+  "permissions": [
+    "bookmarks",
+    "topSites",
+    "search",
+    "favicon",
+    "tabs",
+    "management"
+  ],
+  "host_permissions": [
+    "https://clients2.google.com/*",
+    "https://*.googleusercontent.com/*",
+    "https://edge.microsoft.com/*",
+    "https://*.microsoft.com/*",
+    "https://addons.mozilla.org/*"
+  ]
+}

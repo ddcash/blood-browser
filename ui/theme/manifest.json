@@ -1,0 +1,70 @@
+{
+  "manifest_version": 3,
+  "name": "Blood",
+  "version": "1.0",
+  "description": "The colours of Blood Browser.",
+  "theme": {
+    "colors": {
+      "frame": [
+        43,
+        10,
+        14
+      ],
+      "frame_inactive": [
+        32,
+        12,
+        15
+      ],
+      "toolbar": [
+        26,
+        18,
+        20
+      ],
+      "tab_text": [
+        245,
+        235,
+        235
+      ],
+      "tab_background_text": [
+        190,
+        160,
+        163
+      ],
+      "bookmark_text": [
+        230,
+        215,
+        216
+      ],
+      "toolbar_text": [
+        235,
+        222,
+        223
+      ],
+      "toolbar_button_icon": [
+        224,
+        120,
+        126
+      ],
+      "omnibox_background": [
+        42,
+        29,
+        32
+      ],
+      "omnibox_text": [
+        245,
+        235,
+        235
+      ],
+      "ntp_background": [
+        18,
+        12,
+        13
+      ],
+      "ntp_text": [
+        245,
+        235,
+        235
+      ]
+    }
+  }
+}

@@ -1,0 +1,215 @@
+/// Blood Browser: a web browser whose program is written in Blood and whose pages are drawn by
+/// Chromium's engine.
+namespace bb
+
+const VERSION: str = "0.1.0"
+
+/// `ui/app` in the browser itself. Its id follows from the key in its manifest.
+const APP: str = "chrome-extension://nnlaabjdbdamdbaocdakhjlmciogamjo"
+
+const HELP: str = """
+Usage: blood-browser [ADDRESS]
+       blood-browser --version
+
+BLOOD_BROWSER_HOME        where the profile and the extensions are kept
+BLOOD_BROWSER_NO_SANDBOX  1 starts without the engine's sandbox (not safe for browsing)
+BLOOD_BROWSER_SWITCHES    more switches for the engine, with ; between them
+
+"""
+
+/// See native/shim.c.
+extern service Engine {
+    fn enter(dir: [u8], switches: [u8]) -> i32 = "bb_enter"
+    fn start(dir: [u8], home: [u8], sandbox: i32) -> i32 = "bb_start"
+    fn open(url: [u8]) -> i32 = "bb_open"
+    fn next(mut buf: [u8]) -> i64 = "bb_next"
+    fn reply(id: i32, status: i32, allow: [u8], mime: [u8], body: [u8]) = "bb_reply"
+    fn work(wait_ms: i32) = "bb_work"
+    fn stop() = "bb_stop"
+    fn folder(mut buf: [u8]) -> i64 = "bb_folder"
+    fn again() = "bb_again"
+}
+
+@derive(std.Json)
+struct State { version: str, items: Vec<bb.shelf.Item>, restart: bool, sandbox: bool }
+
+@derive(std.Json)
+struct Asked { item: Option<bb.shelf.Item>, error: str }
+
+struct App {
+    home: str,
+    key: str,
+    /// The text of ui/compat.js.
+    compat: str,
+    shelf: bb.shelf.Shelf,
+    /// Unpacked, and waiting for the owner's yes.
+    pending: Option<bb.shelf.Item>,
+    /// Something changed that the engine takes up only when it starts.
+    changed: bool,
+    restart: bool,
+    sandbox: bool,
+}
+
+fn home_folder() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOOD_BROWSER_HOME") is .Some(h) { return h }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(d) { return "$d/blood-browser" }
+    let user = std.sys.Env.var("HOME") ?? "/tmp"
+    "$user/.local/share/blood-browser"
+}
+
+/// The part after `?name=` or `&name=` in an address.
+fn part(url: str, name: str) -> str {
+    let mark = url.find("?") catch { _ => return "" }
+    let query = "${url[mark + 1..url.len()]}"
+    for pair in query.split("&") {
+        if pair.starts_with("$name=") {
+            let out = ""
+            std.url.decode_component(pair[name.len() + 1..pair.len()], mut out) catch { _ => return "" }
+            return out
+        }
+    }
+    ""
+}
+
+fn path(url: str) -> str {
+    let top = "blood://app/"
+    if !url.starts_with(top) { return "" }
+    let end = url.find("?") catch { _ => url.len() }
+    "${url[top.len()..end]}"
+}
+
+/// Answers the browser's own pages. They send a key that is new at each start and that only they
+/// can read, so web pages and other extensions are refused.
+fn answer(mut app: App, method: str, url: str, body: [u8]) -> (i32, str) needs { std.sys.Fs } {
+    if method != "POST" || app.key.len() < 32 || part(url, "key") != app.key { return (403, "{}") }
+    match path(url) {
+        "state" => {}
+        "install" => {
+            app.pending = .None
+            let got = try bb.shelf.unpack(app.home, app.compat, body, part(url, "from"), part(url, "id"))
+            return match got {
+                .Ok(item) => {
+                    app.pending = .Some(item.clone())
+                    (200, std.json.encode(Asked { item: .Some(item.clone()), error: "" }))
+                }
+                .Err(e) => (200, std.json.encode(Asked { item: .None, error: e.words() }))
+            }
+        }
+        "agree" => {
+            let .Some(item) = std.mem.take(mut app.pending) else { return (409, "{}") }
+            let ok = try bb.shelf.agree(app.home, mut app.shelf, move item)
+            if ok.is_err() { return (500, "{}") }
+            app.changed = true
+        }
+        "switch" => {
+            let id = part(url, "id")
+            let on = part(url, "on") == "1"
+            for i in mut app.shelf.items { if i.id == id { i.on = on } }
+            let ok = try bb.shelf.save(app.home, app.shelf)
+            if ok.is_err() { return (500, "{}") }
+            app.changed = true
+        }
+        "remove" => {
+            let ok = try bb.shelf.remove(app.home, mut app.shelf, part(url, "id"))
+            if ok.is_err() { return (500, "{}") }
+            app.changed = true
+        }
+        "restart" => { app.restart = true }
+        _ => return (404, "{}")
+    }
+    (200, std.json.encode(State { version: VERSION, items: app.shelf.items.clone(), restart: app.changed, sandbox: app.sandbox }))
+}
+
+fn switches(app: App, folder: str) -> str needs { std.sys.Env } {
+    let load: Vec<str> = ["${app.home}/app", "$folder/ui/theme"]
+    for f in bb.shelf.folders(app.home, app.shelf) { load.push(f.clone()) }
+    let joined = std.text.join(load, ",")
+    let out = "no-first-run\nno-default-browser-check\nload-extension=$joined"
+    if (std.sys.Env.var("BLOOD_BROWSER_RESTORE") ?? "") != "" { out.push("\nrestore-last-session") }
+    if std.sys.Env.var("BLOOD_BROWSER_SWITCHES") is .Some(more) {
+        let lines = more.replace(";", "\n")
+        out.push("\n$lines")
+    }
+    out
+}
+
+/// Puts the browser's own pages in the home folder, with this start's key in `key.js`.
+fn lay_out(folder: str, home: str, key: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let to = "$home/app"
+    let _ = try std.sys.Fs.remove_tree(to)
+    std.sys.Fs.make_dir_all(to)?
+    for f in std.sys.Fs.list("$folder/ui/app")? { let _ = std.sys.Fs.copy_file("$folder/ui/app/${f.name}", "$to/${f.name}")? }
+    std.sys.write_text("$to/key.js", "const KEY = \"$key\";\n")?
+}
+
+fn first_line(event: [u8], from: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= event.len() || event[i] == '\n' { break i }
+        continue(i + 1)
+    }
+}
+
+/// Runs until the last window closes.
+fn run(mut app: App) needs { Engine, std.sys.Fs } {
+    let buf: Vec<u8> = Vec.filled(65536, 0)
+    while true {
+        let n = Engine.next(mut buf)
+        if n < 0 { Engine.work(8); continue }
+        let len = n.to_u64()
+        if len > buf.len() { buf = Vec.filled(len, 0); continue }
+        let end = first_line(buf, 0)
+        let head = std.text.from_utf8_slice(buf[0..std.num.min(end, len)]) catch { _ => continue }
+        let words = head.split("\t")
+        if words[0] == "gone" { return }
+        if words[0] == "ask" && words.len() == 3 {
+            let id = std.num.parse_u64(words[1]) catch { _ => continue }
+            let ask = words[2].split(" ")
+            if ask.len() < 2 { continue }
+            let from = std.num.min(end + 1, len)
+            let (status, text) = answer(mut app, ask[0], ask[1], buf[from..len])
+            Engine.reply(id.to_i32(), status, if status == 403 { "" } else { APP }, "application/json", text)
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Engine } {
+        let args = std.os.args()
+        if args.len() > 0 && args[0] == "--version" {
+            let _ = try std.sys.Stdio.write_out("Blood Browser $VERSION\n")
+            return 0
+        }
+        if args.len() > 0 && args[0] == "--help" {
+            let _ = try std.sys.Stdio.write_out(HELP)
+            return 0
+        }
+        let spot: Vec<u8> = Vec.filled(4096, 0)
+        let n = Engine.folder(mut spot)
+        if n < 1 { return 2 }
+        let folder = std.text.from_utf8_slice(spot[0..n.to_u64()]) catch { _ => return 2 }
+        let home = home_folder()
+        let engine = std.sys.Env.var("BLOOD_BROWSER_ENGINE") ?? "$folder/engine"
+        let secret = std.sys.Random.bytes(24) catch { _ => return 2 }
+        let key = std.enc.hex_str(secret)
+        let app = App { key: key.clone(), home: home.clone(), compat: std.sys.Fs.read_text("$folder/ui/compat.js") catch { _ => "" }, shelf: bb.shelf.load(home), pending: .None, changed: false, restart: false, sandbox: std.sys.Env.var("BLOOD_BROWSER_NO_SANDBOX") is .None }
+
+        // The engine starts this same program again for its helpers.
+        let code = Engine.enter(engine, switches(app, folder))
+        if code >= 0 { return code.to_u8() }
+        if code != 0 - 1 {
+            std.sys.Stdio.eprintln("Blood Browser's engine is missing or does not fit. It belongs in $engine")
+            return 2
+        }
+        if (try std.sys.Fs.make_dir_all("$home/profile")).is_err() || (try lay_out(folder, home, key)).is_err() {
+            std.sys.Stdio.eprintln("Blood Browser cannot write to $home")
+            return 2
+        }
+        if Engine.start(engine, "$home/profile", if app.sandbox { 1 } else { 0 }) == 0 { return 0 }
+        let first = if args.len() > 0 && !args[0].starts_with("-") { args[0].clone() } else { "chrome://newtab" }
+        if Engine.open(first) == 0 { return 2 }
+        run(mut app)
+        Engine.stop()
+        if app.restart { Engine.again() }
+        0
+    }
+}

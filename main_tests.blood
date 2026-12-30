@@ -1,0 +1,37 @@
+namespace bb
+
+const K: str = "key=0123456789abcdef0123456789abcdef"
+
+fn app() -> App {
+    App { home: "/h", key: "0123456789abcdef0123456789abcdef", compat: "", shelf: bb.shelf.Shelf { items: [] }, pending: .None, changed: false, restart: false, sandbox: true }
+}
+
+test "web pages cannot reach the browser's own commands" {
+    provide { std.sys.MemFs } {
+        let a = app()
+        for url in ["blood://app/restart", "blood://app/restart?key=", "blood://app/restart?key=0123"] {
+            assert answer(mut a, "POST", url, []).0 == 403
+        }
+        assert answer(mut a, "GET", "blood://app/restart?$K", []).0 == 403
+        assert !a.restart
+        assert answer(mut a, "POST", "blood://app/restart?$K", []).0 == 200
+        assert a.restart
+    }
+}
+
+test "nothing is added without a yes to what was shown" {
+    provide { std.sys.MemFs } {
+        let a = app()
+        assert answer(mut a, "POST", "blood://app/agree?$K", []).0 == 409
+        let bad = answer(mut a, "POST", "blood://app/install?from=file&$K", "not a zip")
+        assert bad.0 == 200 && bad.1.contains("not a browser extension")
+        assert answer(mut a, "POST", "blood://app/agree?$K", []).0 == 409
+    }
+}
+
+test "parts of an address" {
+    assert part("blood://app/x?from=a%20b&id=2", "from") == "a b"
+    assert part("blood://app/x?from=a&id=2", "id") == "2"
+    assert part("blood://app/x", "id") == ""
+    assert path("blood://app/switch?id=1") == "switch"
+}

@@ -1,0 +1,30 @@
+name: Build and test
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Get Blood
+        run: |
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o /tmp/blood.tgz
+          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  /tmp/blood.tgz" | sha256sum -c -
+          mkdir /tmp/blood && tar -xzf /tmp/blood.tgz -C /tmp/blood
+          echo /tmp/blood >> "$GITHUB_PATH"
+      - run: blood test
+      - run: tools/build.sh
+      - run: tools/get-engine.sh
+      - name: Extensions from the real stores
+        # The runner does not let programs make the sandbox's namespaces.
+        env: { BLOOD_BROWSER_NO_SANDBOX: "1" }
+        run: >
+          xvfb-run -a node tests/browser.mjs
+          https://addons.mozilla.org/en-US/firefox/addon/darkreader/
+          https://chromewebstore.google.com/detail/ublock-origin-lite/ddkjiahejlhfcafbddmgiahcphecmpfh

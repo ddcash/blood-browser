@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>New tab</title>
+<link rel="stylesheet" href="look.css">
+<style>
+  main { max-width: 720px; margin: 0 auto; padding: 14vh 20px 40px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
+  header img { width: 44px; }
+  h1 { font-size: 26px; margin: 0; font-weight: 600; }
+  h2 { font-size: 14px; font-weight: 600; margin: 32px 0 10px; color: var(--soft); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .tiles a { display: flex; gap: 10px; align-items: center; padding: 11px 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); text-decoration: none; min-width: 0; }
+  .tiles a:hover { border-color: var(--red); }
+  .tiles span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 34px; }
+</style>
+<main>
+  <header><img src="icon.png" alt=""><h1>Blood Browser</h1></header>
+  <form id="find"><input type="search" id="q" placeholder="Search the web or type an address" aria-label="Search the web or type an address" autocomplete="off"></form>
+  <section id="sites" hidden><h2>Most visited</h2><div class="tiles"></div></section>
+  <section id="marks" hidden><h2>Bookmarks</h2><div class="tiles"></div></section>
+  <nav>
+    <button data-go="extensions.html">Extensions</button>
+    <button data-go="chrome://bookmarks">Bookmarks</button>
+    <button data-go="chrome://history">History</button>
+    <button data-go="chrome://downloads">Downloads</button>
+    <button data-go="chrome://settings">Settings</button>
+  </nav>
+</main>
+<script src="start.js"></script>
+</html>

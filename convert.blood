@@ -1,0 +1,245 @@
+/// Makes an extension written for Firefox, or for Chrome's older format (Manifest V2), fit
+/// Chromium's current one (Manifest V3). It rewrites `manifest.json` and says what can't work.
+namespace bb.convert
+
+/// A manifest that Chromium accepts, and what goes with it.
+pub struct Done {
+    pub manifest: str,
+    /// The text of `blood_background.js`, or empty when none is needed.
+    pub background: str,
+    /// Whether the pages and scripts need `blood_compat.js`.
+    pub compat: bool,
+    /// What the owner should know, in plain words.
+    pub notes: Vec<str>,
+}
+
+/// Reads one file of the extension, for a background page's scripts.
+pub fn is_address(p: str) -> bool { p == "<all_urls>" || p.contains("://") }
+
+/// Permissions Chromium knows. Others are left out, because it warns about each.
+const KNOWN: [str; 47] = [
+    "activeTab", "alarms", "background", "bookmarks", "browsingData", "clipboardRead", "clipboardWrite",
+    "contentSettings", "contextMenus", "cookies", "debugger", "declarativeContent", "declarativeNetRequest",
+    "declarativeNetRequestFeedback", "declarativeNetRequestWithHostAccess", "desktopCapture", "downloads",
+    "downloads.open", "downloads.ui", "favicon", "fontSettings", "gcm", "geolocation", "history", "identity",
+    "identity.email", "idle", "management", "nativeMessaging", "notifications", "offscreen", "pageCapture",
+    "power", "privacy", "proxy", "readingList", "scripting", "search", "sessions", "sidePanel", "storage",
+    "tabCapture", "tabGroups", "tabs", "topSites", "unlimitedStorage", "webNavigation",
+]
+
+fn known(p: str) -> bool {
+    if p == "webRequest" || p == "webRequestAuthProvider" || p == "userScripts" || p == "ttsEngine" || p == "tts" { return true }
+    for k in KNOWN { if k == p { return true } }
+    false
+}
+
+fn text(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }
+
+pub fn strings(v: Option<view std.json.Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(x) {
+                if x.as_str() is .Some(s) { out.push(s) }
+            }
+        }
+    }
+    out
+}
+
+fn list(xs: Vec<str>) -> std.json.Value {
+    let parts: Vec<str> = []
+    for x in xs { parts.push(std.json.encode(x)) }
+    let joined = std.text.join(parts, ",")
+    std.json.Value.parse("[$joined]") catch { _ => .Null }
+}
+
+fn add(mut xs: Vec<str>, x: str) { if !xs.contains(x) { xs.push(x.clone()) } }
+
+/// The scripts a background page loads, in order.
+pub fn scripts_in(html: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while true {
+        let open = html.find_from("<script", at) catch { _ => break }
+        let end = html.find_from(">", open) catch { _ => break }
+        for quote in ["\"", "'"] {
+            let mark = "src=$quote"
+            let from = (html.find_from(mark, open) catch { _ => continue }) + mark.len()
+            if from > end { continue }
+            let stop = html.find_from(quote, from) catch { _ => continue }
+            out.push("${html[from..stop]}")
+        }
+        at = end
+    }
+    out
+}
+
+/// A file named by a page in `folder`, as a path from the extension's top.
+pub fn beside(page: str, src: str) -> str {
+    if src.starts_with("/") { return "${src[1..src.len()]}" }
+    let folder = std.path.parent(page) catch { _ => "" }
+    if folder == "" || folder == "." { "${std.path.normalize(src)}" } else { "${std.path.normalize("$folder/$src")}" }
+}
+
+/// Whether Chromium takes the manifest as it is.
+pub fn fits(m: std.json.Value) -> bool {
+    let three = if m.get_view("manifest_version") is .Some(v) { v.as_u64() == .Some(3) } else { false }
+    if !three { return false }
+    if m.get_view("background") is .Some(b) { b.get_view("service_worker") is .Some(_) } else { true }
+}
+
+/// `page` is the text of the background page, if the manifest names one.
+pub fn convert(source: str, page: str) -> Done fails { std.json.Bad } {
+    let m = std.json.Value.parse(source)?
+    if fits(m) { return Done { manifest: source.clone(), background: "", compat: false, notes: [] } }
+    let two = if m.get_view("manifest_version") is .Some(v) { v.as_u64() == .Some(2) } else { true }
+
+    let notes: Vec<str> = []
+    let keep: Vec<str> = []
+    let hosts = strings(m.get_view("host_permissions"))
+    let asked = strings(m.get_view("permissions"))
+    for p in asked {
+        if is_address(p) { add(mut hosts, p) }
+        else if p == "menus" { add(mut keep, "contextMenus") }
+        else if p == "webRequestBlocking" { notes.push("It wants to stop or change web requests while they happen. Chromium no longer allows that, so blocking will not work.") }
+        else if known(p) { add(mut keep, p) }
+        else if p == "contextualIdentities" { notes.push("It uses Firefox's container tabs, which Chromium does not have.") }
+    }
+    let may: Vec<str> = []
+    let may_hosts = strings(m.get_view("optional_host_permissions"))
+    for p in strings(m.get_view("optional_permissions")) {
+        if is_address(p) { add(mut may_hosts, p) }
+        else if known(p) && !keep.contains(p) { add(mut may, p) }
+    }
+    if two { add(mut keep, "scripting") }
+
+    let scripts: Vec<str> = []
+    let module = false
+    if m.get_view("background") is .Some(b) {
+        scripts = strings(b.get_view("scripts"))
+        if b.get_view("type") is .Some(t) { module = t.as_str() == .Some("module") }
+        if b.get_view("page") is .Some(p) {
+            let name = p.as_str() ?? ""
+            for s in scripts_in(page) { scripts.push(beside(name, s).clone()) }
+            if page.contains("type=\"module\"") { module = true }
+        }
+    }
+
+    let out = std.json.object()
+    out.push("manifest_version", std.json.Value.from_u64(3))
+    match m {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let k = keys[i]
+                let v = values[i]
+                match k {
+                    "manifest_version" | "applications" | "browser_specific_settings" | "permissions" | "host_permissions" | "optional_permissions" | "optional_host_permissions" | "background" | "content_security_policy" | "browser_action" | "page_action" | "web_accessible_resources" | "content_scripts" | "sidebar_action" | "options_ui" | "commands" | "theme" | "update_url" | "developer" | "hidden" | "user_scripts" | "protocol_handlers" | "chrome_settings_overrides" => {}
+                    _ => out.push(k, v)
+                }
+            }
+        }
+        _ => fail std.json.Bad { at: 0, expected: "object", found: .Other }
+    }
+
+    let button = if m.get_view("action") is .Some(_) { "" } else if m.get_view("browser_action") is .Some(_) { "browser_action" } else { "page_action" }
+    if button != "" {
+        if m.get_view(button) is .Some(a) { out.push("action", trimmed(a, ["default_title", "default_icon", "default_popup"])) }
+    }
+    if m.get_view("options_ui") is .Some(o) { out.push("options_ui", trimmed(o, ["page", "open_in_tab"])) }
+    if m.get_view("sidebar_action") is .Some(s) {
+        if s.get_view("default_panel") is .Some(p) {
+            let side = std.json.object()
+            side.push("default_path", p)
+            out.push("side_panel", side.finish())
+            add(mut keep, "sidePanel")
+        }
+    }
+    if m.get_view("commands") is .Some(c) {
+        let renamed = c.encode().replace("\"_execute_browser_action\"", "\"_execute_action\"").replace("\"_execute_page_action\"", "\"_execute_action\"")
+        if renamed.contains("\"_execute_sidebar_action\"") { notes.push("Its keyboard shortcuts were left out.") }
+        else { out.push("commands", std.json.Value.parse(renamed)?) }
+    }
+    if m.get_view("content_scripts") is .Some(cs) {
+        let parts: Vec<str> = []
+        for i in 0..cs.len() {
+            if cs.at_view(i) is .Some(one) { parts.push(content_script(one)) }
+        }
+        let joined = std.text.join(parts, ",")
+        out.push("content_scripts", std.json.Value.parse("[$joined]")?)
+    }
+    if m.get_view("web_accessible_resources") is .Some(w) {
+        let plain = strings(m.get_view("web_accessible_resources"))
+        if plain.len() > 0 {
+            let files = list(plain).encode()
+            out.push("web_accessible_resources", std.json.Value.parse("[{\"resources\":$files,\"matches\":[\"<all_urls>\"]}]")?)
+        } else { out.push("web_accessible_resources", w) }
+    }
+    if m.get_view("user_scripts") is .Some(_) { notes.push("Its user scripts part is Firefox only and was left out.") }
+
+    let background = ""
+    if scripts.len() > 0 {
+        background.push("// Made by Blood Browser from the extension's background scripts.\n")
+        let quoted: Vec<str> = []
+        for s in scripts {
+            let path = if s.starts_with("/") { s.clone() } else { "/$s" }
+            quoted.push(std.json.encode(path))
+        }
+        if module {
+            background.push("import \"/blood_compat.js\";\n")
+            for q in quoted { background.push("import $q;\n") }
+            out.push("background", std.json.Value.parse("{\"service_worker\":\"blood_background.js\",\"type\":\"module\"}")?)
+        } else {
+            let joined = std.text.join(quoted, ", ")
+            background.push("importScripts(\"/blood_compat.js\", $joined);\n")
+            out.push("background", std.json.Value.parse("{\"service_worker\":\"blood_background.js\"}")?)
+        }
+        notes.push("Its background part was moved to Chromium's format, where it sleeps when idle. Some extensions misbehave there.")
+    }
+    if keep.len() > 0 { out.push("permissions", list(keep)) }
+    if hosts.len() > 0 { out.push("host_permissions", list(hosts)) }
+    if may.len() > 0 { out.push("optional_permissions", list(may)) }
+    if may_hosts.len() > 0 { out.push("optional_host_permissions", list(may_hosts)) }
+    Done { manifest: out.finish().encode(), background, compat: true, notes }
+}
+
+fn trimmed(v: std.json.Value, wanted: [str]) -> std.json.Value {
+    let out = std.json.object()
+    for k in wanted {
+        if v.get_view(k) is .Some(x) { out.push(k, x) }
+    }
+    out.finish()
+}
+
+/// Puts the compatibility script before a content script's own files.
+fn content_script(one: std.json.Value) -> str {
+    let js = strings(one.get_view("js"))
+    let page_world = if one.get_view("world") is .Some(w) { w.as_str() == .Some("MAIN") } else { false }
+    if js.len() == 0 || page_world { return one.encode() }
+    let all: Vec<str> = ["blood_compat.js"]
+    for j in js { all.push(j.clone()) }
+    let out = std.json.object()
+    match one {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == "js" { out.push("js", list(all)) } else { out.push(keys[i], values[i]) }
+            }
+        }
+        _ => {}
+    }
+    out.finish().encode()
+}
+
+/// Loads the compatibility script first in one of the extension's own pages.
+pub fn page(html: str) -> str {
+    let tag = "<script src=\"/blood_compat.js\"></script>"
+    let low = std.text.ascii_lower_str(html)
+    for mark in ["<head>", "<html>", "<!doctype html>"] {
+        if low.contains(mark) {
+            let at = (low.find(mark) catch { _ => 0 }) + mark.len()
+            return "${html[0..at]}$tag${html[at..html.len()]}"
+        }
+    }
+    "$tag$html"
+}
+

@@ -1,0 +1,47 @@
+namespace bb.shelf
+
+fn sample() -> Vec<u8> fails { zip.Error } {
+    let a = zip.Archive.new()
+    a.put("manifest.json", "{\"manifest_version\":2,\"name\":\"My Ext!\",\"version\":\"1.2\",\"background\":{\"scripts\":[\"b.js\"]},\"permissions\":[\"tabs\",\"<all_urls>\"]}", .Deflated)?
+    a.put("b.js", "1", .Stored)?
+    a.put("p.html", "<html><body>", .Stored)?
+    a.put("META-INF/x", "1", .Stored)?
+    a.to_bytes()
+}
+
+test "install, switch and remove" {
+    provide { std.sys.MemFs } {
+        let item = unpack("/h", "compat", sample()?, "firefox", "")?
+        assert item.id == "my-ext" && item.version == "1.2"
+        assert item.asks == ["tabs", "scripting", "<all_urls>"]
+        let shelf = load("/h")
+        agree("/h", mut shelf, move item)?
+        assert folders("/h", load("/h")) == ["/h/extensions/my-ext"]
+        assert std.sys.Fs.read_text("/h/extensions/my-ext/p.html")? == "<html><script src=\"/blood_compat.js\"></script><body>"
+        assert (std.sys.Fs.exists("/h/extensions/my-ext/blood_background.js")?)
+        assert !(std.sys.Fs.exists("/h/extensions/my-ext/META-INF/x")?)
+        remove("/h", mut shelf, "../../etc")?
+        assert shelf.items.len() == 1
+        remove("/h", mut shelf, "my-ext")?
+        assert load("/h").items.len() == 0
+        assert !(std.sys.Fs.exists("/h/extensions/my-ext/b.js")?)
+    }
+}
+
+test "nothing is written outside the folder" {
+    let a = zip.Archive.new()
+    a.put("manifest.json", "{\"manifest_version\":3,\"name\":\"x\",\"version\":\"1\"}", .Stored)?
+    a.put("../../evil", "1", .Stored)?
+    provide { std.sys.MemFs } {
+        let refused = match (try unpack("/h", "compat", a.to_bytes(), "file", "")) { .Err(_) => true, .Ok(_) => false }
+        assert refused
+        assert !(std.sys.Fs.exists("/evil")?)
+    }
+    assert !safe("a/../../b") && !safe("/a") && !safe("c:\\x") && safe("a/b..c/d")
+}
+
+test "a Chrome package's signature is skipped" {
+    let crx: Vec<u8> = ['C', 'r', '2', '4', 3, 0, 0, 0, 2, 0, 0, 0, 9, 9, 'P', 'K']
+    assert zip_start(crx) == 14
+    assert zip_start("PK plain") == 0
+}

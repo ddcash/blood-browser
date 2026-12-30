@@ -1,0 +1,31 @@
+namespace bb.convert
+
+const FIREFOX: str = """
+{"manifest_version":2,"name":"T","version":"1","browser_action":{"default_popup":"p.html","browser_style":true},
+"background":{"page":"bg/index.html"},"content_scripts":[{"matches":["<all_urls>"],"js":["c.js"]}],
+"permissions":["storage","menus","theme","webRequestBlocking","https://a.example/*"],
+"web_accessible_resources":["x.png"],"applications":{"gecko":{"id":"t@t"}}}
+"""
+
+test "a Firefox manifest becomes one that Chromium takes" {
+    let d = convert(FIREFOX, "<html><script src=\"index.js\"></script><script src='../lib/a.js'></script>")?
+    let m = std.json.Value.parse(d.manifest)?
+    assert fits(m)
+    assert strings(m.get_view("permissions")) == ["storage", "contextMenus", "scripting"]
+    assert strings(m.get_view("host_permissions")) == ["https://a.example/*"]
+    assert d.manifest.contains("\"action\":{\"default_popup\":\"p.html\"}")
+    assert d.manifest.contains("[\"blood_compat.js\",\"c.js\"]")
+    assert !d.manifest.contains("gecko")
+    assert d.background.contains("importScripts(\"/blood_compat.js\", \"/bg/index.js\", \"/lib/a.js\")")
+    assert d.notes.len() == 2
+}
+
+test "a current Chrome manifest is left alone" {
+    let source = "{\"manifest_version\":3,\"name\":\"a\",\"background\":{\"service_worker\":\"b.js\"}}"
+    let d = convert(source, "")?
+    assert d.manifest == source && !d.compat && d.notes.len() == 0
+}
+
+test "the script goes first in a page" {
+    assert page("<!DOCTYPE html><HTML><Head><title>x") == "<!DOCTYPE html><HTML><Head><script src=\"/blood_compat.js\"></script><title>x"
+}

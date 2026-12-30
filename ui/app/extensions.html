@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Extensions</title>
+<link rel="stylesheet" href="look.css">
+<style>
+  main { max-width: 760px; margin: 0 auto; padding: 48px 20px; }
+  h1 { font-size: 26px; margin: 0 0 6px; }
+  h2 { font-size: 17px; margin: 0 0 6px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-top: 16px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row input[type="text"] { flex: 1; min-width: 220px; background: var(--bg); }
+  .grow { flex: 1; min-width: 200px; }
+  ul { margin: 8px 0; padding-left: 20px; }
+  #said:empty { display: none; }
+  .again { border-color: var(--red); }
+</style>
+<main>
+  <h1>Extensions</h1>
+  <div class="soft">Add extensions made for Chrome, Edge or Firefox. Those from Firefox are converted first, and not all of them can work.</div>
+  <div class="card again row" id="again" hidden><div class="grow">Restart Blood Browser to finish. Your tabs open again.</div><button class="main" id="restart">Restart now</button></div>
+  <div class="card">
+    <h2>Add one</h2>
+    <form class="row" id="add"><input type="text" id="link" placeholder="Link from the Chrome, Edge or Firefox store" aria-label="Link from the Chrome, Edge or Firefox store"><button class="main">Get it</button><button type="button" id="pick">Choose a file</button></form>
+    <input type="file" id="file" accept=".crx,.xpi,.zip" hidden>
+    <p id="said" role="status"></p>
+  </div>
+  <div class="card" id="ask" hidden>
+    <h2></h2>
+    <div>It may use:</div><ul id="asks"></ul>
+    <ul id="notes" class="soft"></ul>
+    <div class="row"><button class="main" id="yes">Add extension</button><button id="no">Cancel</button></div>
+  </div>
+  <div id="list"></div>
+</main>
+<script src="key.js"></script>
+<script src="extensions.js"></script>
+</html>
