@@ -111,7 +111,7 @@ try {
   const urls = (await call("Target.getTargets")).result.targetInfos.map((t) => `${t.title} ${t.url}`);
   assert.equal(urls.filter((u) => /popup.html/.test(u)).length, 2, urls.join()); assert.equal(urls.filter((u) => /^Extensions https:.*extensions.blood/.test(u)).length, 2, urls.join());
   console.log("tabs for its pages open");
-  for (const link of process.env.REAL ? ["https://addons.mozilla.org/en-US/firefox/addon/darkreader/", "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh", "https://microsoftedge.microsoft.com/addons/detail/dark-reader/ifoakfbpdcdoeenechcleahebpibofpc"] : []) {
+  for (const link of process.env.REAL ? ["https://addons.mozilla.org/en-US/firefox/addon/darkreader/", "https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh"] : []) {
     await list.js(`document.querySelector("#link").value = ${JSON.stringify(link)}; document.querySelector("#add button").click()`);
     console.log(new URL(link).hostname, "gave", await list.until("(!document.querySelector('#ask').hidden && document.querySelector('#ask h2').textContent) || (!/Getting|Reload|opened/.test(document.querySelector('#said').textContent) && document.querySelector('#said').textContent)"));
     await list.js("document.querySelector('#no').click(); document.querySelector('#said').textContent = ''");

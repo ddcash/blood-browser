@@ -15,7 +15,7 @@
   .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-top: .75rem; } .quiet { opacity: .7; }
 </style>
 <h1>Extensions</h1>
-<p class="quiet">Paste the address of an extension's page in the Chrome, Edge or Firefox store.</p>
+<p class="quiet">Paste the address of an extension's page in the Chrome or Firefox store.</p>
 <form id="add"><input id="link" type="url" required placeholder="https://addons.mozilla.org/firefox/addon/…" aria-label="Address in a store"><button class="main">Get</button></form>
 <p id="said" role="status"></p>
 <section id="ask" class="card" hidden><h2></h2><p>It may:</p><ul id="asks"></ul><ul id="notes" class="quiet"></ul><div class="row"><button id="yes" class="main">Add</button><button id="no">Cancel</button></div></section>
@@ -32,7 +32,7 @@
   const find = (link) => {
     const u = new URL(link), id = u.pathname.match(/(?:^|\/)([a-p]{32})(?:\/|$)/)?.[1], v = "151.0.0.0";
     if (id && /(^|\.)google\.com$/.test(u.hostname)) return `https://clients2.google.com/service/update2/crx?response=redirect&prodversion=${v}&acceptformat=crx2,crx3&x=${encodeURIComponent(`id=${id}&uc`)}`;
-    if (id && u.hostname === "microsoftedge.microsoft.com") return `https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&prodversion=${v}&x=${encodeURIComponent(`id=${id}&installsource=ondemand&uc`)}`;
+    if (u.hostname === "microsoftedge.microsoft.com") throw new Error("Edge's store does not work here yet. Most of its extensions are in Chrome's store too.");
     const slug = u.hostname === "addons.mozilla.org" && u.pathname.match(/\/addon\/([^/]+)/)?.[1];
     if (slug) return `https://addons.mozilla.org/firefox/downloads/latest/${slug}/latest.xpi`;
     if (/\.(xpi|crx|zip)$/.test(u.pathname)) return u.href;

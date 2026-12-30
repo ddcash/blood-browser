@@ -27,7 +27,7 @@ The browser must have been installed in the web console once, which makes its ac
 
 ## Extensions
 
-Open `https://extensions.blood/` in the console's browser. This address exists only inside this browser. Paste the address of an extension's page in the Chrome, Edge or Firefox store, look at what it may do, and add it. "Open" shows what its button in a toolbar would show, in a new tab.
+Open `https://extensions.blood/` in the console's browser. This address exists only inside this browser. Paste the address of an extension's page in the Chrome or Firefox store (Edge's does not work yet), look at what it may do, and add it. "Open" shows what its button in a toolbar would show, in a new tab.
 
 Tested: Dark Reader works, from Firefox's format. SponsorBlock and uBlock Origin Lite show their pages, but were not tried on real sites.
 
