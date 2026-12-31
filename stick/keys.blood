@@ -12,12 +12,17 @@ pub struct Passkey {
     pub count: u32,
 }
 
+/// A saved password. `site` is the origin of the page it belongs to.
 @derive(std.Json)
-pub struct Ring { pub keys: Vec<Passkey> }
+pub struct Login { pub site: str, pub user: str, pub password: str }
 
-/// The file: everything in `data` is sealed with a key made from the PIN.
 @derive(std.Json)
-struct Sealed { version: u32, memory: u32, rounds: u32, salt: str, nonce: str, data: str }
+pub struct Ring { pub keys: Vec<Passkey>, pub logins: Vec<Login> = [] }
+
+/// The file: everything in `data` is sealed with a key made from the PIN. `sites` has a salted hash of each
+/// site with a saved password, so that the PIN is only asked for where it is of use.
+@derive(std.Json)
+struct Sealed { version: u32, memory: u32, rounds: u32, salt: str, nonce: str, data: str, sites: Vec<str> = [] }
 
 @derive(std.Json)
 pub struct Request {
@@ -50,6 +55,29 @@ pub fn may(origin: str, rp: str) -> bool {
     let last = rp.byte(rp.len() - 1)
     if last >= '0' && last <= '9' { return false }
     psl.suffix(rp) > 0
+}
+
+/// Whether passwords may be saved for this origin.
+pub fn website(origin: str) -> bool {
+    let u = std.url.parse(origin) catch { _ => return false }
+    (u.scheme == "https" || u.scheme == "http") && u.host != "" && !u.host.ends_with(".blood")
+}
+
+/// The origin of an address as a person or another browser writes it, or empty.
+pub fn site_of(text: str) -> str {
+    let full = if text.contains("://") { text.clone() } else { "https://$text" }
+    let u = std.url.parse(full) catch { _ => return "" }
+    let origin = u.origin()
+    if website(origin) { origin } else { "" }
+}
+
+fn mark(salt: str, site: str) -> str { b64(std.crypto.sha256("$salt $site")[0..12]) }
+
+/// Whether the file has a password for this site, without opening it.
+pub fn known(file: str, site: str) -> bool needs { std.sys.Fs } {
+    let source = std.sys.Fs.read_text(file) catch { _ => return false }
+    let s = std.json.decode<Sealed>(source) catch { _ => return false }
+    s.sites.contains(mark(s.salt, site))
 }
 
 fn client(kind: str, origin: str, challenge: str) -> str {
@@ -166,6 +194,8 @@ pub fn save(file: str, pin: str, ring: Ring) needs { std.sys.Fs, std.sys.Random 
     let key = stretch(pin, salt, MEMORY, ROUNDS)?
     let out = std.bytes.Bytes.new()
     std.crypto.chacha20_poly1305_seal(key, nonce_of(nonce), "blood passkeys 1", std.json.encode(ring), mut out) catch { _ => fail .Disk }
-    let sealed = Sealed { version: 1, memory: MEMORY, rounds: ROUNDS, salt: b64(salt), nonce: b64(nonce), data: b64(out.into_vec()) }
+    let sites: Vec<str> = []
+    for l in ring.logins { let m = mark(b64(salt), l.site); if !sites.contains(m) { sites.push(m) } }
+    let sealed = Sealed { version: 1, memory: MEMORY, rounds: ROUNDS, salt: b64(salt), nonce: b64(nonce), data: b64(out.into_vec()), sites }
     std.sys.Fs.write_atomic(file, std.json.encode(sealed)) catch { _ => fail .Disk }
 }

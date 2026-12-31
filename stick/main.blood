@@ -27,14 +27,19 @@ struct Context { id: u64, origin: str, name: str, frame: str, ready: bool }
 
 /// A page that the owner looks at. `mine` is this program's own session with it.
 /// `addon` is the extension whose background part this is; the owner does not see such a tab.
-struct Tab { target: str, mine: str, owner: str, contexts: Vec<Context>, n: u64, url: str, addon: str, wide: bool, shared: bool }
+struct Tab { target: str, mine: str, owner: str, contexts: Vec<Context>, n: u64, url: str, addon: str, wide: bool, shared: bool,
+    /// Passwords: what was typed, and the account's name from an earlier step.
+    typed: Option<Typed>, typed_name: (str, str) }
 
 struct Waiting { id: u64, target: str, raw: str }
 
 enum Step { NewPin, Pin, Which { pin: str }, Told }
 
+/// What a question is about: a passkey, or see logins.blood.
+enum About { Passkey, Unlock { user: str }, Keep { typed: Typed }, Pick { from: Vec<u64> } }
+
 /// A page's request that waits for the person.
-struct Asking { mine: str, context: u64, origin: str, request: stick.keys.Request, step: Step }
+struct Asking { mine: str, context: u64, origin: str, request: stick.keys.Request, step: Step, about: About }
 
 pub struct App {
     page: str,
@@ -72,6 +77,12 @@ pub struct App {
     opening: Vec<(u64, str)>,
     /// How long an extension's background part is awake without work, in nanoseconds.
     awake: u64,
+    /// While passwords are open: the PIN, and what it opened.
+    pin: str,
+    logins: Vec<stick.keys.Login>,
+    /// Sites where the person did not want to type the PIN, and until when; and those not to save.
+    later: Vec<(str, u64)>,
+    unwanted: Vec<str>,
 }
 
 fn q(s: str) -> str { std.json.encode(s) }
@@ -140,7 +151,7 @@ fn begin(mut app: App, session: str, params: std.json.Value) needs { Relay, std.
     let who = if r.name == "" { r.shown.clone() } else { r.name.clone() }
     let rp = r.rp.clone()
     let create = r.op == "create"
-    app.asking = .Some(Asking { mine: session.clone(), context, origin, request: move r, step })
+    app.asking = .Some(Asking { mine: session.clone(), context, origin, request: move r, step, about: .Passkey })
     if locked { show(app, "alert", "Passkeys are locked for five minutes after five wrong PINs.") }
     else if !there && !create { show(app, "alert", "There is no passkey for $rp on this device yet. Sign in another way first, then add one in your account there.") }
     else if !there { show(app, "prompt", "Blood Browser: save a passkey for $who on $rp?\n\nChoose a passkey PIN of at least 6 characters. It protects all passkeys on this device and cannot be recovered, so check it before you press OK.") }
@@ -190,9 +201,18 @@ fn use_ring(mut app: App, pin: str, ring: stick.keys.Ring, pick: Option<u64>) ne
     finish(mut app, text)
 }
 
+fn wrong(mut app: App) needs { Relay, std.sys.Clock } {
+    app.wrong += 1
+    if app.wrong < 5 { show(app, "prompt", "That PIN is wrong. Try again."); return }
+    app.wrong = 0
+    app.locked_until = std.sys.Clock.now() + 300000000000
+    tell(mut app, "Five wrong PINs. Passkeys and passwords are locked for five minutes.")
+}
+
 /// The person answered the question that `show` asked.
 fn said(mut app: App, accept: bool, text: str) needs { Relay, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let .Some(a) = app.asking else { return }
+    if !(a.about is .Passkey) { said_login(mut app, accept, text); return }
     if !accept { finish(mut app, NO); return }
     match a.step.clone() {
         .Told => finish(mut app, NO)
@@ -202,16 +222,8 @@ fn said(mut app: App, accept: bool, text: str) needs { Relay, std.sys.Fs, std.sy
         }
         .Pin => {
             match try stick.keys.open(app.file, text) {
-                .Ok(ring) => { app.wrong = 0; use_ring(mut app, text, ring, .None) }
-                .Err(.WrongPin) => {
-                    app.wrong += 1
-                    if app.wrong < 5 { show(app, "prompt", "That PIN is wrong. Try again.") }
-                    else {
-                        app.wrong = 0
-                        app.locked_until = std.sys.Clock.now() + 300000000000
-                        tell(mut app, "Five wrong PINs. Passkeys are locked for five minutes.")
-                    }
-                }
+                .Ok(ring) => { app.wrong = 0; unlock(mut app, text, ring); use_ring(mut app, text, ring, .None) }
+                .Err(.WrongPin) => wrong(mut app)
                 .Err(_) => tell(mut app, "The passkeys on this device cannot be read.")
             }
         }
@@ -289,7 +301,7 @@ fn from_owner(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock,
 }
 
 /// What the engine says about a page in this program's own session. The owner does not see it.
-fn heard(mut app: App, session: str, v: std.json.Value) needs { Relay, std.sys.Fs, std.sys.Clock } {
+fn heard(mut app: App, session: str, v: std.json.Value) needs { Relay, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let .Some(i) = tab_of(app, session) else { return }
     let params = inner(v, "params")
     let gone = false
@@ -310,7 +322,7 @@ fn heard(mut app: App, session: str, v: std.json.Value) needs { Relay, std.sys.F
             gone = if app.asking is .Some(a) { a.mine == session } else { false }
         }
         "Runtime.bindingCalled" => {
-            if word(params, "name") == BINDING { begin(mut app, session, params) }
+            if word(params, "name") == BINDING { if word(params, "payload").starts_with("{\"form\"") { form(mut app, session, params) } else { begin(mut app, session, params) } }
             else if word(params, "name") == ADDON { called(mut app, session, params) }
         }
         "Fetch.requestPaused" => paused(mut app, session, params)
@@ -322,10 +334,15 @@ fn heard(mut app: App, session: str, v: std.json.Value) needs { Relay, std.sys.F
         "Page.loadEventFired" => moved(mut app, session, "complete")
         _ => {}
     }
-    if gone { hide(app); app.asking = .None }
+    if gone {
+        hide(app)
+        // A site that moves on by itself must not take the question away for good.
+        if app.asking is .Some(a) { if a.about is .Keep { typed } && a.step is .Pin { app.tabs[i].typed = .Some(typed.clone()) } }
+        app.asking = .None
+    }
 }
 
-fn from_engine(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock } {
+fn from_engine(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let mine = text.starts_with("{\"id\":1") && text.len() > 16 && text.byte(15) >= '0' && text.byte(15) <= '9'
     if app.light && !mine && text.contains("\"Fetch.requestPaused\"") && text.contains(".blood/") {
         let v = std.json.Value.parse(text) catch { _ => .Null }
@@ -450,6 +467,7 @@ pub fn main() -> u8 {
             shim: std.sys.Fs.read_text("$folder/addon.js") catch { _ => "" }, manager: std.sys.Fs.read_text("$folder/manager.html") catch { _ => "" },
             held: [], session_store: [], serial: 0, fronts: [], errands: [], light, listing: [], problem: "", opening: [], home,
             awake: (std.num.parse_u64(std.sys.Env.var("BLOOD_BROWSER_AWAKE") ?? "") catch { _ => 60 }) * 1000000000,
+            pin: "", logins: [], later: [], unwanted: [],
         }
         if Relay.start(line(engine, switches(args, light))) == 0 {
             std.sys.Stdio.eprintln("Blood Browser could not start its engine")

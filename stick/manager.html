@@ -11,15 +11,34 @@
   form { display: flex; gap: .5rem; margin: 1rem 0; }
   input { flex: 1; min-width: 0; } input, button { font: inherit; padding: .5rem .75rem; border-radius: .5rem; border: 1px solid #8888; }
   button { cursor: pointer; } .main { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+  nav { display: flex; gap: 1rem; margin-bottom: 1.5rem; } nav a { color: inherit; } [hidden] { display: none !important; }
+  .tall { flex-direction: column; align-items: stretch; } .tall input, .tall button { flex: none; } textarea { font: inherit; border-radius: .5rem; border: 1px solid #8888; padding: .5rem; } summary { cursor: pointer; padding: .5rem 0; } #find { width: 100%; box-sizing: border-box; } .card div { overflow-wrap: anywhere; }
   .card { border: 1px solid #8886; border-radius: .75rem; padding: 1rem; margin: .75rem 0; }
   .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-top: .75rem; } .quiet { opacity: .7; }
 </style>
+<nav><a href="https://passwords.blood/">Passwords</a> <a href="https://extensions.blood/">Extensions</a></nav>
+<main id="passwords" hidden>
+<h1>Saved passwords</h1>
+<p id="state" class="quiet"></p>
+<p id="told" role="status"></p>
+<form id="unlock" hidden><input name="pin" type="password" autocomplete="off" required aria-label="PIN" placeholder="PIN"><button class="main"></button></form>
+<div id="opened" hidden>
+<input id="find" type="search" placeholder="Search" aria-label="Search saved passwords">
+<div id="logins"></div>
+<details><summary>Add a password</summary><form id="new" class="tall"><input name="site" required placeholder="Website, such as example.com" aria-label="Website"><input name="user" placeholder="Name or email" aria-label="Name or email" autocomplete="off"><input name="password" type="password" required placeholder="Password" aria-label="Password" autocomplete="off"><button class="main">Save</button></form></details>
+<details><summary>Import from another browser</summary><p>In Chrome, Edge or Firefox, export your passwords to a CSV file, open it in a text editor and paste all of it here. Delete the file afterwards, because anyone can read it.</p><form id="import" class="tall"><textarea name="text" rows="5" required aria-label="Contents of the CSV file"></textarea><button class="main">Import</button></form></details>
+<details><summary>Change the PIN</summary><form id="repin" class="tall"><input name="pin" type="password" required placeholder="PIN now" aria-label="PIN now" autocomplete="off"><input name="fresh" type="password" required minlength="6" placeholder="New PIN" aria-label="New PIN" autocomplete="off"><button class="main">Change</button></form></details>
+<div class="row"><button id="lock">Lock now</button></div>
+</div>
+</main>
+<main id="extensions" hidden>
 <h1>Extensions</h1>
 <p class="quiet">Paste the address of an extension's page in the Chrome or Firefox store.</p>
 <form id="add"><input id="link" type="url" required placeholder="https://addons.mozilla.org/firefox/addon/…" aria-label="Address in a store"><button class="main">Get</button></form>
 <p id="said" role="status"></p>
 <section id="ask" class="card" hidden><h2></h2><p>It may:</p><ul id="asks"></ul><ul id="notes" class="quiet"></ul><div class="row"><button id="yes" class="main">Add</button><button id="no">Cancel</button></div></section>
 <div id="list"></div>
+</main>
 <script>
   const key = KEY, $ = (s) => document.querySelector(s), say = (t) => ($("#said").textContent = t);
   const ask = async (op, more = {}) => (await fetch("/__call", { method: "POST", body: JSON.stringify({ ...more, op, key }) })).json();
@@ -71,6 +90,58 @@
   });
   $("#yes").addEventListener("click", () => act("agree"));
   $("#no").addEventListener("click", () => ($("#ask").hidden = true));
-  act("list");
+  const csv = (text) => {
+    const rows = [[""]];
+    let quoted = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i], row = rows.at(-1);
+      if (quoted) { if (c !== '"') row[row.length - 1] += c; else if (text[i + 1] === '"') { row[row.length - 1] += c; i++; } else quoted = false; }
+      else if (c === '"') quoted = true;
+      else if (c === ",") row.push("");
+      else if (c === "\n") rows.push([""]);
+      else if (c !== "\r") row[row.length - 1] += c;
+    }
+    const head = rows.shift().map((x) => x.trim().toLowerCase().replace(/^\ufeff/, "")), at = (...n) => head.findIndex((h) => n.includes(h));
+    const site = at("url", "login_uri", "website"), user = at("username", "login_username"), password = at("password", "login_password");
+    if (site < 0 || password < 0) throw new Error("The first line must name the columns, with url, username and password.");
+    return rows.filter((x) => x.length > 1).map((x) => ({ site: x[site] ?? "", user: x[user] ?? "", password: x[password] ?? "" }));
+  };
+  const passwords = () => {
+    document.title = "Passwords";
+    const tell = (t) => ($("#told").textContent = t);
+    let items = [];
+    const draw = () => {
+      const part = $("#find").value.toLowerCase();
+      $("#logins").replaceChildren(...items.filter((i) => `${i.site} ${i.user}`.toLowerCase().includes(part)).map((i) => {
+        const card = el("div", "", { className: "card" }), row = el("div", "", { className: "row" }), secret = el("div", "••••••••");
+        const see = el("button", "Show", { onclick: async () => { const on = see.textContent === "Show"; secret.textContent = on ? (await ask("show", i)).password : "••••••••"; see.textContent = on ? "Hide" : "Show"; } });
+        const gone = el("button", "Delete", { onclick: () => { if (gone.textContent === "Delete") gone.textContent = "Really delete?"; else run("forget", i, "Deleted."); } });
+        row.append(see, el("button", "Change", { onclick: () => { const f = $("#new"); f.parentElement.open = true; f.site.value = i.site; f.user.value = i.user; f.password.value = ""; f.password.focus(); } }), gone);
+        card.append(el("h2", i.site.replace(/^https:\/\//, "")), el("div", i.user || "No name", { className: "quiet" }), secret, row);
+        return card;
+      }));
+    };
+    const run = async (op, more, done = "") => {
+      const s = await ask(op, more);
+      items = s.items;
+      $("#unlock").hidden = s.open; $("#opened").hidden = !s.open;
+      $("#unlock button").textContent = s.exists ? "Unlock" : "Set PIN";
+      $("#state").textContent = s.open ? `${items.length} saved. They are filled in when you visit their websites, until the browser stops or you lock them.` : s.exists ? "Enter your PIN. It is the same one as for passkeys." : "Choose a PIN of at least 6 characters. It protects all passwords and passkeys on this device and cannot be recovered.";
+      tell(s.problem || done);
+      draw();
+      return !s.problem;
+    };
+    const on = (id, f) => $(id).addEventListener("submit", async (e) => { e.preventDefault(); try { if (await f(Object.fromEntries(new FormData(e.target)))) e.target.reset(); } catch (x) { tell(x.message); } });
+    on("#unlock", (d) => run("unlock", d));
+    on("#new", (d) => run("add", { items: [d] }, "Saved."));
+    on("#import", (d) => { const list = csv(d.text); return run("add", { items: list }, "Imported."); });
+    on("#repin", (d) => run("pin", d, "The PIN is changed."));
+    $("#lock").addEventListener("click", () => run("lock", {}));
+    $("#find").addEventListener("input", draw);
+    run("list");
+  };
+  const mine = location.hostname === "passwords.blood" ? "passwords" : "extensions";
+  $("#" + mine).hidden = false;
+  if (mine === "passwords") passwords(); else act("list");
 </script>
 </html>

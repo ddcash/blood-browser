@@ -47,7 +47,7 @@ fn job(mut app: App, addon: str, move kind: Kind, session: str, method: str, par
 /// Starts to look after a tab.
 fn join(mut app: App, target: str, session: str, addon: str) needs { Relay } {
     app.serial += 1
-    app.tabs.push(Tab { target: target.clone(), mine: session.clone(), owner: "", contexts: [], n: app.serial, url: "", addon: addon.clone(), wide: addon != "", shared: false })
+    app.tabs.push(Tab { target: target.clone(), mine: session.clone(), owner: "", contexts: [], n: app.serial, url: "", addon: addon.clone(), wide: addon != "", shared: false, typed: .None, typed_name: ("", "") })
     let _ = command(mut app, session, "Runtime.enable", "{}")
     let _ = command(mut app, session, "Page.enable", "{}")
     watch(mut app, session, addon != "")
@@ -574,7 +574,7 @@ fn moved(mut app: App, session: str, status: str) needs { Relay } {
 }
 
 /// The engine wants a file from one of this browser's own addresses, or shows a website's answer.
-fn paused(mut app: App, session: str, p: std.json.Value) needs { Relay, std.sys.Fs } {
+fn paused(mut app: App, session: str, p: std.json.Value) needs { Relay, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let .Some(tab) = tab_of(app, session) else { return }
     let request = word(p, "requestId")
     let r = inner(p, "request")
@@ -587,6 +587,11 @@ fn paused(mut app: App, session: str, p: std.json.Value) needs { Relay, std.sys.
     if origin == MANAGER {
         if u.path == "/__call" { manage(mut app, session, request, frame, word(r, "postData")) }
         else { fulfil(mut app, session, request, 200, headers("text/html; charset=utf-8", header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https:; frame-ancestors 'none'")), app.manager.replace("KEY", q(app.secret))) }
+        return
+    }
+    if origin == PASSWORDS {
+        if u.path == "/__call" { vault(mut app, session, request, word(r, "postData")) }
+        else { fulfil(mut app, session, request, 200, headers("text/html; charset=utf-8", header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")), app.manager.replace("KEY", q(vault_key(app)))) }
         return
     }
     let found = addon_of(app, page_of(origin))

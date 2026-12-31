@@ -1,0 +1,13 @@
+namespace stick.keys
+
+test "websites" {
+    assert site_of("example.com/login?x") == "https://example.com" && site_of("http://192.168.8.1/a") == "http://192.168.8.1" && site_of("https://a.example:8443/") == "https://a.example:8443"
+    assert site_of("") == "" && site_of("android://x@com.app/") == "" && site_of("https://passwords.blood/") == ""
+}
+
+test "files from before passwords can be read" {
+    let r = std.json.decode<Ring>("{\"keys\":[]}") catch { _ => Ring { keys: [], logins: [Login { site: "x", user: "", password: "" }] } }
+    assert r.logins.is_empty()
+    let s = std.json.decode<Sealed>("{\"version\":1,\"memory\":1,\"rounds\":1,\"salt\":\"\",\"nonce\":\"\",\"data\":\"\"}") catch { _ => Sealed { version: 9, memory: 0, rounds: 0, salt: "", nonce: "", data: "" } }
+    assert s.version == 1 && s.sites.is_empty()
+}

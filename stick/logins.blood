@@ -1,0 +1,226 @@
+/// Saved passwords: offers to save one after a sign-in, and puts it in the next time. They are in the same
+/// sealed file as the passkeys. The PIN opens them once, until the browser stops or the person locks them.
+namespace stick
+
+const PASSWORDS: str = "https://passwords.blood"
+/// Five minutes: how long a typed password waits to be offered, and how long a "no" to the PIN counts.
+const WHILE: u64 = 300000000000
+
+/// What a page's form was sent with. `site` is the page's origin.
+struct Typed { site: str, user: str, password: str, at: u64 }
+
+fn flag(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+
+/// A page may show anything as an account's name, so only a plain, short part of it is shown.
+fn plain(name: str) -> str {
+    let out = ""
+    for c in name.chars() { if out.len() < 64 && c >= 32 && c != 127 && !(c >= 0x2028 && c <= 0x202e) && !(c >= 0x2066 && c <= 0x2069) { out.push_char(c) } }
+    if out == "" { "this account" } else { out }
+}
+fn host_of(site: str) -> str { let u = std.url.parse(site) catch { _ => return site.clone() }; u.host.clone() }
+
+fn unlock(mut app: App, pin: str, ring: stick.keys.Ring) {
+    app.pin = pin.clone()
+    app.logins = ring.logins.clone()
+}
+fn lock(mut app: App) { app.pin = ""; app.logins = [] }
+
+/// What a page says about its sign-in form.
+fn form(mut app: App, session: str, params: std.json.Value) needs { Relay, std.sys.Fs, std.sys.Clock } {
+    let .Some(i) = tab_of(app, session) else { return }
+    let context = number(params, "executionContextId")
+    let .Some(c) = app.tabs[i].contexts.find_index({ x => x.id == context }) else { return }
+    // Only the page itself, and nothing that runs beside it or inside it.
+    if app.tabs[i].addon != "" || app.tabs[i].contexts[c].name != "" || app.tabs[i].contexts[c].frame != app.tabs[i].target { return }
+    let site = app.tabs[i].contexts[c].origin.clone()
+    if !stick.keys.website(site) { return }
+    let v = std.json.Value.parse(word(params, "payload")) catch { _ => return }
+    let user = word(v, "user")
+    let password = word(v, "password")
+    if user.len() > 1024 || password.len() > 4096 { return }
+    let now = std.sys.Clock.now()
+    match word(v, "op") {
+        "look" => {
+            if user == "" && flag(v, "second") && app.tabs[i].typed_name.0 == site { user = app.tabs[i].typed_name.1.clone() }
+            if app.pin != "" { offer(mut app, session, context, site, user); return }
+            if app.asking is .Some(_) || app.tabs[i].owner == "" || now < app.locked_until { return }
+            if app.later.any({ l => l.0 == site && l.1 > now }) || !stick.keys.known(app.file, site) { return }
+            question(mut app, session, context, site, .Unlock { user })
+            show(app, "prompt", "Blood Browser: fill in your saved password for ${host_of(site)}?\n\nEnter your PIN. It is the same one as for passkeys, and is asked once until the browser is started again.")
+        }
+        "seen" => {
+            // Some sites ask for the name on one page and for the password on the next.
+            if password == "" { app.tabs[i].typed_name = (site, user); return }
+            let who = if user == "" && app.tabs[i].typed_name.0 == site { app.tabs[i].typed_name.1.clone() } else { user }
+            app.tabs[i].typed = .Some(Typed { site, user: who, password, at: now })
+        }
+        "settled" => {
+            let .Some(t) = app.tabs[i].typed.clone() else { return }
+            // The form is still there, so that password was wrong.
+            if flag(v, "password") { if t.site == site { app.tabs[i].typed = .None }; return }
+            if t.at + WHILE < now { app.tabs[i].typed = .None; return }
+            if app.asking is .Some(_) || app.tabs[i].owner == "" || now < app.locked_until { return }
+            app.tabs[i].typed = .None
+            if app.unwanted.contains(t.site) { return }
+            let known = app.logins.find_index({ l => l.site == t.site && l.user == t.user })
+            if known is .Some(k) && app.logins[k].password == t.password { return }
+            let name = plain(t.user)
+            let host = host_of(t.site)
+            question(mut app, session, context, t.site.clone(), .Keep { typed: t })
+            let there = std.sys.Fs.exists(app.file) catch { _ => true }
+            if app.pin != "" {
+                show(app, "confirm", if known is .Some(_) { "Blood Browser: change the saved password of $name on $host to the one you just used?" } else { "Blood Browser: save the password of $name on $host?" })
+            } else if there { show(app, "prompt", "Blood Browser: save the password of $name on $host?\n\nEnter your PIN. It is the same one as for passkeys.") }
+            else { show(app, "prompt", "Blood Browser: save the password of $name on $host?\n\nChoose a PIN of at least 6 characters. It protects all passwords and passkeys on this device and cannot be recovered, so check it before you press OK.") }
+        }
+        _ => {}
+    }
+}
+
+fn question(mut app: App, session: str, context: u64, origin: str, move about: About) {
+    let request = stick.keys.Request { n: 0, op: "" }
+    app.asking = .Some(Asking { mine: session.clone(), context, origin: origin.clone(), request: move request, step: .Pin, about })
+}
+
+/// Fills in the account that fits. With more than one, the person picks.
+fn offer(mut app: App, session: str, context: u64, site: str, user: str) needs { Relay } {
+    let .Some(i) = tab_of(app, session) else { return }
+    let fit: Vec<u64> = []
+    for n in 0..app.logins.len() { if app.logins[n].site == site && (user == "" || std.text.ascii_lower_str(app.logins[n].user) == std.text.ascii_lower_str(user)) { fit.push(n) } }
+    if fit.is_empty() { return }
+    if fit.len() == 1 { fill(mut app, session, context, fit[0]); return }
+    if app.asking is .Some(_) || app.tabs[i].owner == "" { return }
+    let text = "Which account on ${host_of(site)}? Type its number."
+    for n in 0..fit.len() { text.push("\n${n + 1}: ${plain(app.logins[fit[n]].user)}") }
+    question(mut app, session, context, site, .Pick { from: fit })
+    show(app, "prompt", text)
+}
+
+fn fill(mut app: App, session: str, context: u64, n: u64) needs { Relay } {
+    let l = app.logins[n].clone()
+    answer(mut app, session, context, 0, "{\"user\":${q(l.user)},\"password\":${q(l.password)}}")
+}
+
+/// Changes the sealed file and what is open of it.
+fn change(mut app: App, pin: str, move ring: stick.keys.Ring) -> bool needs { std.sys.Fs, std.sys.Random } {
+    if (try stick.keys.save(app.file, pin, ring)).is_err() { return false }
+    unlock(mut app, pin, ring)
+    true
+}
+
+/// Puts a login first, in place of an older one of the same account.
+fn put(mut ring: stick.keys.Ring, site: str, user: str, password: str) {
+    let old = std.mem.take(mut ring.logins)
+    ring.logins = [stick.keys.Login { site: site.clone(), user: user.clone(), password: password.clone() }]
+    for l in old { if l.site != site || l.user != user { ring.logins.push(l.clone()) } }
+}
+
+/// The person answered a question about passwords.
+fn said_login(mut app: App, accept: bool, text: str) needs { Relay, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Some(a) = std.mem.take(mut app.asking) else { return }
+    let session = a.mine.clone()
+    let context = a.context
+    let site = a.origin.clone()
+    if a.step is .Told { return }
+    if !accept {
+        match a.about {
+            .Unlock { user: _ } => { app.later.retain { l => l.0 != site }; app.later.push((site, std.sys.Clock.now() + WHILE)) }
+            .Keep { typed: _ } => app.unwanted.push(site)
+            .Pick { from: _ } => {}
+            .Passkey => {}
+        }
+        return
+    }
+    if a.about is .Pick { from } {
+        let n = std.num.parse_u64(std.text.trim(text)) catch { _ => 0 }
+        if n > 0 && n <= from.len() && from[n - 1] < app.logins.len() && app.logins[from[n - 1]].site == site { fill(mut app, session, context, from[n - 1]) }
+        return
+    }
+    let there = std.sys.Fs.exists(app.file) catch { _ => true }
+    let pin = if app.pin == "" { text.clone() } else { app.pin.clone() }
+    let ring = stick.keys.Ring { keys: [] }
+    app.asking = .Some(move a)
+    if there {
+        match try stick.keys.open(app.file, pin) {
+            .Ok(r) => { app.wrong = 0; ring = r.clone() }
+            .Err(.WrongPin) => { wrong(mut app); return }
+            .Err(_) => { tell(mut app, "The passwords on this device cannot be read."); return }
+        }
+    } else if pin.len() < 6 { show(app, "prompt", "That PIN is too short. Choose one of at least 6 characters."); return }
+    let .Some(b) = std.mem.take(mut app.asking) else { return }
+    if b.about is .Keep { typed } {
+        let same = ring.logins.any({ l => l.site == typed.site && l.user == typed.user && l.password == typed.password })
+        if !same { put(mut ring, typed.site, typed.user, typed.password) }
+        if same || change(mut app, pin, ring.clone()) { unlock(mut app, pin, ring) }
+        else { app.asking = .Some(move b); tell(mut app, "The password could not be saved. Is the storage full?") }
+        return
+    }
+    unlock(mut app, pin, ring)
+    if b.about is .Unlock { user } { offer(mut app, session, context, site, user) }
+}
+
+/// The page with the saved passwords asks. The passwords themselves leave only one at a time, when shown.
+fn vault(mut app: App, session: str, request: str, body: str) needs { Relay, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let v = std.json.Value.parse(body) catch { _ => .Null }
+    if word(v, "key") != vault_key(app) { fulfil(mut app, session, request, 403, headers("text/plain", ""), ""); return }
+    let there = std.sys.Fs.exists(app.file) catch { _ => true }
+    let problem = ""
+    let shown = ""
+    let op = word(v, "op")
+    let pin = word(v, "pin")
+    if op == "lock" { lock(mut app) }
+    else if op == "unlock" || op == "pin" {
+        if std.sys.Clock.now() < app.locked_until { problem = "Locked for five minutes after five wrong PINs." }
+        else if !there {
+            if pin.len() < 6 { problem = "Choose a PIN of at least 6 characters." }
+            else if !change(mut app, pin, stick.keys.Ring { keys: [] }) { problem = "That could not be saved. The storage may be full." }
+        } else {
+            match try stick.keys.open(app.file, pin) {
+                .Ok(ring) => {
+                    app.wrong = 0
+                    unlock(mut app, pin, ring)
+                    if op == "pin" {
+                        if word(v, "fresh").len() < 6 { problem = "Choose a new PIN of at least 6 characters." }
+                        else if !change(mut app, word(v, "fresh"), ring.clone()) { problem = "That could not be saved. The storage may be full." }
+                    }
+                }
+                .Err(.WrongPin) => {
+                    app.wrong += 1
+                    problem = "That PIN is wrong."
+                    if app.wrong >= 5 { app.wrong = 0; app.locked_until = std.sys.Clock.now() + WHILE; problem = "Five wrong PINs. Locked for five minutes." }
+                }
+                .Err(_) => { problem = "The passwords on this device cannot be read." }
+            }
+        }
+    } else if op != "list" && app.pin == "" { problem = "Enter your PIN first." }
+    else if op == "show" {
+        let site = word(v, "site")
+        let user = word(v, "user")
+        if app.logins.find_index({ l => l.site == site && l.user == user }) is .Some(i) { shown = app.logins[i].password.clone() }
+    } else if op == "forget" || op == "add" {
+        match try stick.keys.open(app.file, app.pin) {
+            .Ok(ring) => {
+                if op == "forget" {
+                    let site = word(v, "site")
+                    let user = word(v, "user")
+                    ring.logins.retain { l => l.site != site || l.user != user }
+                } else {
+                    let list = inner(v, "items")
+                    for back in 0..list.len() {
+                        if list.at_view(list.len() - 1 - back) is .Some(x) {
+                            let site = stick.keys.site_of(word(x, "site"))
+                            if site != "" && word(x, "password") != "" { put(mut ring, site, word(x, "user"), word(x, "password")) } else { problem = "Some entries had no website or no password and were left out." }
+                        }
+                    }
+                }
+                if !change(mut app, app.pin.clone(), ring) { problem = "That could not be saved. The storage may be full." }
+            }
+            .Err(_) => { lock(mut app); problem = "The passwords on this device cannot be read." }
+        }
+    }
+    let out: Vec<str> = []
+    for l in app.logins { out.push("{\"site\":${q(l.site)},\"user\":${q(l.user)}}") }
+    fulfil(mut app, session, request, 200, headers("application/json", ""), "{\"exists\":${std.sys.Fs.exists(app.file) catch { _ => true }},\"open\":${app.pin != ""},\"problem\":${q(problem)},\"password\":${q(shown)},\"items\":[${std.text.join(out, ",")}]}")
+}
+/// Another key than the extensions' page has.
+fn vault_key(app: App) -> str { stick.keys.b64(std.crypto.sha256("${app.secret} passwords")) }

@@ -1,6 +1,6 @@
 # Blood Browser for the OpenStick
 
-A small program in Blood that the web console starts instead of `chromium-headless-shell`. It passes the console's commands to a light engine and adds passkeys and extensions. The console itself is not changed.
+A small program in Blood that the web console starts instead of `chromium-headless-shell`. It passes the console's commands to a light engine and adds passkeys, saved passwords and extensions. The console itself is not changed.
 
 | Engine | Blank page | GitHub's start page | Video |
 |---|---|---|---|
@@ -24,6 +24,15 @@ The browser must have been installed in the web console once, which makes its ac
 - They are in `/var/lib/openstick-browser/passkeys.json`, encrypted with the PIN. "Delete sign-ins, visited pages and downloads" in the console deletes them too, so keep a second way to sign in.
 - The question is an ordinary page prompt, so a website could imitate it. Only type the PIN when you just asked to sign in, and use it for nothing else.
 - They work on the page itself, not inside a frame from another site, and are not offered in a form's suggestions.
+
+## Passwords
+
+- After a sign-in the console asks whether to save the password. The next time, name and password are filled in and you press the site's button yourself. With several accounts on a site you pick one by its number.
+- They are sealed in the same file as the passkeys, with the same PIN. The PIN is asked for once, at the first site with a saved password after the browser started. Until the browser stops, whoever can use the console's browser can use the passwords too: lock them on the page below, or stop the browser.
+- `https://passwords.blood/`, in the console's browser, lists them, and adds, shows, changes and deletes them, imports a CSV file from Chrome, Edge or Firefox, and changes the PIN.
+- "Delete sign-ins, visited pages and downloads" in the console deletes them too.
+- "Cancel" on the offer means not for this site until the browser starts again. A password is only filled in on the exact address it was saved for, not inside frames and not in forms for new accounts.
+- The file shows, to someone who has it and guesses a website, whether a password for that website is saved. The password and the account's name stay sealed.
 
 ## Extensions
 
@@ -58,4 +67,4 @@ Tested: Dark Reader works, from Firefox's format. SponsorBlock and uBlock Origin
 
 `blood build stick.main -o blood-browser` with Blood 0.0.28. For the stick add `BLOOD_CPU=generic` and `--target linux-arm64`. The engine has to be built from source with `BLOOD_CPU=generic` as well, because its ARM download needs a newer processor: see `engine-build.sh`.
 
-Tests: `blood test`, and with `engine`, `page.js`, `addon.js` and `manager.html` in a folder, `BLOOD_BROWSER_FOLDER=/that/folder node tests/passkeys.mjs ./blood-browser` and the same with `tests/extensions.mjs`.
+Tests: `blood test`, and with `engine`, `page.js`, `addon.js` and `manager.html` in a folder, `BLOOD_BROWSER_FOLDER=/that/folder node tests/passkeys.mjs ./blood-browser` and the same with `tests/passwords.mjs` and `tests/extensions.mjs`.
