@@ -77,6 +77,39 @@ fn form(mut app: App, session: str, params: std.json.Value) needs { Relay, std.s
     }
 }
 
+/// "Copy as cURL (bash)" from another browser, pasted into the console's address bar: its cookies sign this tab in.
+/// The console takes it for words to search for, so it is caught here, before a search engine gets to see it.
+fn pasted(mut app: App, v: std.json.Value) -> bool needs { Relay, std.sys.Clock } {
+    let owner = word(v, "sessionId")
+    let .Some(i) = app.tabs.find_index({ t => t.owner == owner && owner != "" }) else { return false }
+    let search = word(inner(v, "params"), "url")
+    let line = stick.curl.searched(search)
+    if line == "" { return false }
+    let session = app.tabs[i].mine.clone()
+    let id = number(v, "id")
+    let .Some(c) = stick.curl.read(line) else {
+        // Words about curl may be searched for, but not a sign-in.
+        if !stick.curl.private_words(line) { return false }
+        let _ = Relay.send(OWNER, "{\"id\":$id,\"result\":{\"frameId\":${q(app.tabs[i].target)},\"errorText\":\"net::ERR_INVALID_ARGUMENT\"},\"sessionId\":${q(owner)}}")
+        if app.asking is .None {
+            question(mut app, session, 0, "", .Unlock { user: "" })
+            tell(mut app, "Blood Browser: this command could not be used. In the other browser choose \"Copy as cURL (bash)\" for a request to the site you are signed in to, and paste all of it.")
+        }
+        return true
+    }
+    let expires = std.sys.Clock.wall().ns / 1000000000 + 15552000
+    let out: Vec<str> = []
+    for k in c.cookies {
+        let where = if c.domain == "" || k.0.starts_with("__Host-") { "\"url\":${q("${c.site}/")}" } else { "\"domain\":${q(".${c.domain}")}" }
+        let none = if k.0.starts_with("__Secure-3P") { ",\"sameSite\":\"None\"" } else { "" }
+        out.push("{\"name\":${q(k.0)},\"value\":${q(k.1)},$where,\"path\":\"/\",\"secure\":${c.site.starts_with("https:")},\"httpOnly\":${stick.curl.hidden(k.0)},\"expires\":$expires$none}")
+    }
+    // One by one, so that a cookie the engine does not like leaves the others alone.
+    for k in out { let _ = command(mut app, session, "Network.setCookie", k) }
+    let _ = Relay.send(ENGINE, "{\"id\":$id,\"method\":\"Page.navigate\",\"params\":{\"url\":${q(c.open)}},\"sessionId\":${q(owner)}}")
+    true
+}
+
 fn question(mut app: App, session: str, context: u64, origin: str, move about: About) {
     let request = stick.keys.Request { n: 0, op: "" }
     app.asking = .Some(Asking { mine: session.clone(), context, origin: origin.clone(), request: move request, step: .Pin, about })

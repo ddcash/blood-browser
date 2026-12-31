@@ -1,0 +1,26 @@
+namespace stick.curl
+
+fn all(line: str) -> str {
+    let .Some(c) = read(line) else { return "no" }
+    let out = "${c.site}|${c.domain}|${c.open}"
+    for k in c.cookies { out.push("|${k.0}=${k.1}") }
+    out
+}
+
+test "Google Voice" {
+    // As it is after an address bar took the line ends out, and as it was copied.
+    for join in ["\\ ", "\\\n "] {
+        let line = "curl 'https://clients6.google.com/voice/v1/voiceclient/api2thread/list?alt=protojson&key=x' $join -H 'accept: */*' $join -b 'SID=a.b; HSID=c; SAPISID=d/e=' $join -H 'origin: https://voice.google.com' $join -H 'x-goog-authuser: 0' $join --data-raw $$'[null,\\u00211,\\'x\\']'"
+        assert all(line) == "https://clients6.google.com|google.com|https://voice.google.com/|SID=a.b|HSID=c|SAPISID=d/e="
+    }
+    assert all("curl 'https://clients6.google.com/x' -b $$'SID=a\\u0021' -H 'x-goog-authuser: 2'") == "https://clients6.google.com|google.com|https://voice.google.com/u/2/messages|SID=a!"
+}
+
+test "other sites" {
+    assert all("curl \"https://www.shop.co.uk/me?x=1\" -H \"Cookie: a=1; b=\\\"2\\\"\" --compressed") == "https://www.shop.co.uk|shop.co.uk|https://www.shop.co.uk/me?x=1|a=1|b=\"2\""
+    assert all("curl 'http://192.168.8.1/api' -X POST -H 'cookie: s=1' -H 'referer: http://192.168.8.1/home'") == "http://192.168.8.1||http://192.168.8.1/home|s=1"
+    assert all("curl 'https://a.github.io/x' -b 's=1' -H 'referer: https://b.github.io/'") == "https://a.github.io|a.github.io|https://a.github.io/x|s=1"
+    assert all("curl 'https://a.example/'") == "no" && all("curl how to send cookies") == "no"
+    assert searched("https://duckduckgo.com/?q=curl%20'https%3A%2F%2Fa'") == "curl 'https://a'" && searched("https://duckduckgo.com/?q=curls") == ""
+    assert private_words("curl x -H 'Cookie: a") && !private_words("curl how to post")
+}

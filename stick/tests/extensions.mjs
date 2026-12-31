@@ -28,7 +28,9 @@ const background = `
 var started = 0, installed = "";
 chrome.runtime.onInstalled.addListener((d) => (installed = d.reason));
 chrome.runtime.onConnect.addListener((p) => p.onMessage.addListener((m) => p.postMessage({ twice: m.x * 2 })));
+chrome.alarms.onAlarm.addListener((a) => chrome.storage.local.set({ rang: a.name }));
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  if (m.ring) chrome.alarms.create("bell", { when: m.ring });
   if (!m.hi) return;
   (async () => {
     const title = await chrome.tabs.sendMessage(sender.tab.id, "title?"), { n } = await chrome.storage.local.get("n");
@@ -97,11 +99,18 @@ try {
   // Without work, a background part that may stop is stopped, and comes back when it is needed.
   if (process.env.BLOOD_BROWSER_AWAKE) {
     const kids = () => { const all = readdirSync("/proc").filter((p) => /^\d+$/.test(p)).map((p) => { try { return [p, readFileSync(`/proc/${p}/stat`, "utf8").replace(/.*\) /, "").split(" ")[1]]; } catch { return [p, ""]; } }), out = [String(run.pid)]; for (let i = 0; i < out.length; i++) out.push(...all.filter((x) => x[1] === out[i]).map((x) => x[0])); return out.length; };
+    const awake = 1000 * process.env.BLOOD_BROWSER_AWAKE, bell = Date.now() + awake * 2 + 2500;
+    await popup.js(`chrome.runtime.sendMessage({ ring: ${bell} }); 1`); await wait(300);
     await call("Page.navigate", { url: "about:blank" }, popup.sessionId);
     const before = kids(); let least = before;
     for (let i = 0; i < 60 && least >= before; i++) { await wait(200); least = Math.min(least, kids()); }
     console.log("processes awake and asleep:", before, least);
-    // Rings and is remembered while it sleeps.
+    if (kind === "three" && !process.env.PLAIN) {
+      const rang = () => { try { return readdirSync(join(home, "extensions-data")).some((n) => readFileSync(join(home, "extensions-data", n), "utf8").includes("bell")); } catch { return false; } };
+      assert(!rang(), "the alarm rang too early");
+      for (let i = 0; i < 100 && !rang(); i++) await wait(100);
+      assert(rang(), "an alarm did not wake it"); assert(Date.now() >= bell - 100);
+    }
     await call("Page.reload", {}, shop.sessionId); await wait(300);
     const again = JSON.parse(await shop.until("document.documentElement.dataset.back"));
     assert.equal(again.hi, "hello you"); assert.equal(again.installed, kind === "three" ? "" : "install");

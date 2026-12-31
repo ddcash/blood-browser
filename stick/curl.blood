@@ -1,0 +1,170 @@
+/// Reads "Copy as cURL (bash)", as Chrome, Edge and Firefox make it: the address, the cookies, and which page it was.
+namespace stick.curl
+
+/// `site` is the origin the cookies are for, `domain` the part of its host that its owner registered (empty for
+/// numbers and names without one), and `open` the page to show.
+pub struct Command { pub site: str, pub domain: str, pub open: str, pub cookies: Vec<(str, str)> }
+
+/// The command in a search address of the console, or empty.
+pub fn searched(url: str) -> str {
+    for p in ["https://www.google.com/search?q=", "https://duckduckgo.com/?q=", "https://www.bing.com/search?q=", "https://search.brave.com/search?q="] {
+        if url.starts_with("${p}curl%20") {
+            let line = ""
+            std.url.decode_component(url[p.len()..url.len()], mut line) catch { _ => return "" }
+            return line
+        }
+    }
+    ""
+}
+
+/// Whether a line that could not be read may still hold a sign-in.
+pub fn private_words(line: str) -> bool {
+    let low = std.text.ascii_lower_str(line)
+    low.contains("cookie:") || low.contains(" -b ") || low.contains("--cookie") || low.contains("authorization:")
+}
+
+fn hex(b: u8) -> u32 {
+    if b >= '0' && b <= '9' { return (b - '0').to_u32() }
+    if b >= 'a' && b <= 'f' { return (b - 'a').to_u32() + 10 }
+    if b >= 'A' && b <= 'F' { return (b - 'A').to_u32() + 10 }
+    99
+}
+
+/// The words of a line for bash. An address bar drops line ends, so a backslash before a space joins lines too.
+fn words(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now: Vec<u8> = []
+    let some = false
+    let i: u64 = 0
+    let n = line.len()
+    while i < n {
+        let b = line.byte(i)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            if some { out.push(std.text.from_utf8(now) catch { _ => "" }); now = []; some = false }
+            i += 1
+        } else if b == '\'' {
+            some = true
+            i += 1
+            while i < n && line.byte(i) != '\'' { now.push(line.byte(i)); i += 1 }
+            i += 1
+        } else if b == '"' {
+            some = true
+            i += 1
+            while i < n && line.byte(i) != '"' {
+                if line.byte(i) == '\\' && i + 1 < n && (line.byte(i + 1) == '"' || line.byte(i + 1) == '\\' || line.byte(i + 1) == '$' || line.byte(i + 1) == '`') { i += 1 }
+                now.push(line.byte(i))
+                i += 1
+            }
+            i += 1
+        } else if b == '$' && i + 1 < n && line.byte(i + 1) == '\'' {
+            some = true
+            i += 2
+            while i < n && line.byte(i) != '\'' {
+                if line.byte(i) != '\\' || i + 1 >= n { now.push(line.byte(i)); i += 1; continue }
+                let c = line.byte(i + 1)
+                i += 2
+                if c == 'u' || c == 'x' {
+                    let most: u64 = if c == 'u' { 4 } else { 2 }
+                    let code: u32 = 0
+                    let used: u64 = 0
+                    while used < most && i < n && hex(line.byte(i)) < 16 { code = code * 16 + hex(line.byte(i)); i += 1; used += 1 }
+                    // Cookies and addresses are plain ASCII; other letters do not matter here.
+                    now.push(if code < 128 { code.to_u8() } else { '?' })
+                } else { now.push(if c == 'n' { '\n' } else if c == 'r' { '\r' } else if c == 't' { '\t' } else { c }) }
+            }
+            i += 1
+        } else if b == '\\' {
+            if i + 1 < n {
+                let c = line.byte(i + 1)
+                if c != ' ' && c != '\n' && c != '\r' { now.push(c); some = true }
+            }
+            i += 2
+        } else { now.push(b); some = true; i += 1 }
+    }
+    if some { out.push(std.text.from_utf8(now) catch { _ => "" }) }
+    out
+}
+
+fn add(mut to: Vec<(str, str)>, header: str) {
+    for part in header.split(";") {
+        let pair = std.text.trim(part)
+        let at = pair.find("=") catch { _ => continue }
+        if at == 0 { continue }
+        let name = "${pair[0..at]}"
+        to.retain { c => c.0 != name }
+        to.push((name, "${pair[at + 1..pair.len()]}"))
+    }
+}
+
+/// The part of a host that its owner registered, or empty.
+pub fn domain(host: str) -> str {
+    let last = if host == "" { 0u8 } else { host.byte(host.len() - 1) }
+    if !host.contains(".") || host.contains(":") || (last >= '0' && last <= '9') { return "" }
+    let end = psl.suffix(host)
+    if end < 2 { return "" }
+    let start = end - 1
+    while start > 0 && host.byte(start - 1) != '.' { start -= 1 }
+    "${host[start..host.len()]}"
+}
+
+/// Cookies that Google keeps from its pages' own scripts. For other names it is not known, and a page that
+/// needs one would break without it.
+pub fn hidden(name: str) -> bool {
+    let known: Vec<str> = ["HSID", "SSID", "NID", "__Secure-1PSID", "__Secure-3PSID", "__Secure-1PSIDTS", "__Secure-3PSIDTS", "LSID", "OSID", "__Secure-OSID"]
+    known.contains(name)
+}
+
+pub fn read(line: str) -> Option<Command> {
+    let w = words(line)
+    if w.len() < 3 || w[0] != "curl" { return .None }
+    let url = ""
+    let cookies: Vec<(str, str)> = []
+    let referer = ""
+    let origin = ""
+    let account = ""
+    let posts = false
+    let i: u64 = 1
+    while i < w.len() {
+        let flag = w[i].clone()
+        let next = if i + 1 < w.len() { w[i + 1].clone() } else { "" }
+        i += 1
+        match flag {
+            "-b" | "--cookie" => { add(mut cookies, next); i += 1 }
+            "-e" | "--referer" => { referer = next; i += 1 }
+            "-H" | "--header" => {
+                i += 1
+                let at = next.find(":") catch { _ => continue }
+                let value = "${std.text.trim(next[at + 1..next.len()])}"
+                let given = "${next[0..at]}"
+                let name = std.text.ascii_lower_str(given)
+                match name {
+                    "cookie" => add(mut cookies, value)
+                    "referer" => { referer = value }
+                    "origin" => { origin = value }
+                    "x-goog-authuser" => { account = value }
+                    _ => {}
+                }
+            }
+            "-X" | "--request" => { posts = next != "GET"; i += 1 }
+            "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-urlencode" => { posts = true; i += 1 }
+            "-A" | "--user-agent" | "-u" | "--user" | "-o" | "--output" => { i += 1 }
+            "--url" => { url = next; i += 1 }
+            _ => { if url == "" && !flag.starts_with("-") { url = flag } }
+        }
+    }
+    let site = stick.keys.site_of(url)
+    if site == "" || !url.contains("://") || cookies.is_empty() { return .None }
+    let host = (std.url.parse(site) catch { _ => return .None }).host.clone()
+    let whole = domain(host)
+    // The page that sent the request, as long as it is of the same site: requests themselves are rarely pages.
+    let open = if posts { "$site/" } else { url }
+    for from in [origin, referer] {
+        let other = stick.keys.site_of(from)
+        if other == "" || !from.contains("://") { continue }
+        let near = (std.url.parse(other) catch { _ => continue }).host.clone()
+        if near == host || (whole != "" && domain(near) == whole) { open = if from == other { "$from/" } else { from.clone() } }
+    }
+    // Google Voice talks to an address that is not a page.
+    if host == "clients6.google.com" || open.starts_with("https://voice.google.com") { open = if account.len() == 1 && account >= "1" && account <= "9" { "https://voice.google.com/u/$account/messages" } else { "https://voice.google.com/" } }
+    .Some(Command { site, domain: whole, open, cookies })
+}

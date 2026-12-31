@@ -34,6 +34,14 @@ The browser must have been installed in the web console once, which makes its ac
 - "Cancel" on the offer means not for this site until the browser starts again. A password is only filled in on the exact address it was saved for, not inside frames and not in forms for new accounts.
 - The file shows, to someone who has it and guesses a website, whether a password for that website is saved. The password and the account's name stay sealed.
 
+## Sign in with a copied command
+
+In another browser where you are signed in, open the developer tools, choose "Copy as cURL (bash)" for a request to the site, and paste all of it into the address bar of the console's browser. The tab gets the command's cookies and opens the site. For Google Voice it is the same command as on the console's Google Voice page.
+
+- The command opens the account to anyone who has it. It is caught on its way and does not reach the search engine, but only with Blood Browser: Chromium by itself would search for it.
+- A command only has the cookies of the address it went to. Some sites, Google among them, may still ask for a sign-in, or end a session that moved to another device.
+- The cookies stay for at most 180 days, or until the site or "Delete sign-ins" ends them.
+
 ## Extensions
 
 Open `https://extensions.blood/` in the console's browser. This address exists only inside this browser. Paste the address of an extension's page in the Chrome or Firefox store (Edge's does not work yet), look at what it may do, and add it. "Open" shows what its button in a toolbar would show, in a new tab.

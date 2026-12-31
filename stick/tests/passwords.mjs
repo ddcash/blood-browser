@@ -15,12 +15,13 @@ const pages = {
   // The name first and then the password, without a new page, as large sites do. It keeps its own copy of what was typed, as React does.
   "/steps": () => `<div id=b><input id=identifierId type=email autocomplete="username"><button id=n>Next</button></div><script>globalThis.model={};addEventListener("input",(e)=>model[e.target.type]=e.target.value);
     n.onclick=()=>{model.name=identifierId.value;setTimeout(()=>{b.innerHTML='<input type=password id=p><div role=button id=go>Go</div>';p.focus();go.onclick=()=>{model.sent=p.value;setTimeout(()=>b.innerHTML="Welcome",50)}},300)}</script>`,
+  "/mine": (q) => (/(^|; )s=o%k!(;|$)/.test(q.headers.cookie ?? "") ? "Hello again" : "Who are you?") + `<script>document.title=document.cookie</script>`,
   "/frame": () => `<iframe src="/"></iframe>`,
 };
 const site = createServer((q, r) => {
   r.setHeader("content-type", "text/html");
   if (q.method === "POST") { let b = ""; q.on("data", (d) => (b += d)).on("end", () => { const d = Object.fromEntries(new URLSearchParams(b)); posts.push(d); r.end(`<!DOCTYPE html><title>in</title>${/^right/.test(d.pass) ? "Welcome" : "Wrong password" + form()}`); }); return; }
-  r.end("<!DOCTYPE html><title>Shop</title>" + (pages[q.url]?.() ?? ""));
+  r.end("<!DOCTYPE html><title>Shop</title>" + (pages[q.url]?.(q) ?? ""));
 }).listen(0, "localhost");
 await new Promise((r) => site.once("listening", r));
 const url = `http://localhost:${site.address().port}`;
@@ -98,6 +99,14 @@ await b.visit(url + "/news");
 assert.equal(await b.js(`fetch("${list}").then((r) => r.type === "opaque" ? "refused" : "read", () => "refused")`), "refused");
 await b.visit("https://extensions.blood/"); await b.until("!document.querySelector('#extensions').hidden && document.querySelector('#passwords').hidden");
 console.log("the list shows, imports, deletes, locks and changes the PIN");
+
+// As a person pastes "Copy as cURL (bash)" into the console's address bar, which takes it for words to search for.
+const paste = async (line) => (await b.call("Page.navigate", { url: "https://duckduckgo.com/?q=" + encodeURIComponent(line) }, b.s)).result;
+await b.visit(url + "/mine"); await b.until("document.body.innerText.includes('Who are you')");
+await paste(`curl '${url}/api/list' \\  -H 'accept: */*' \\  -b $'s=o%k\\u0021; other=1' \\  -H 'referer: ${url}/mine' \\  --data-raw '{}'`);
+await b.until("document.body?.innerText.includes('Hello again')"); assert.equal(await b.js("location.pathname + document.title"), "/mines=o%k!; other=1");
+assert.match((await paste("curl 'nothing' -H 'Cookie: a=b'")).errorText, /INVALID/); await b.dialog("alert", "Copy as cURL (bash)", "");
+console.log("a pasted command signs in");
 await b.stop();
 console.log("closed cleanly");
 process.exit();

@@ -236,6 +236,10 @@ fn said(mut app: App, accept: bool, text: str) needs { Relay, std.sys.Fs, std.sy
 }
 
 fn from_owner(mut app: App, text: str) needs { Relay, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if text.len() < 4194304 && text.contains("?q=curl%20") && text.contains("\"Page.navigate\"") {
+        let v = std.json.Value.parse(text) catch { _ => .Null }
+        if word(v, "method") == "Page.navigate" && pasted(mut app, v) { return }
+    }
     if text.len() < BIG {
         if text.contains("\"Target.attachToTarget\"") {
             let v = std.json.Value.parse(text) catch { _ => .Null }

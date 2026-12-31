@@ -114,7 +114,9 @@ fn quiet(mut app: App) -> i32 needs { Relay, std.sys.Clock } {
         if !app.addons[a].background || !app.addons[a].lazy { continue }
         if app.addons[a].rest.asleep {
             if app.addons[a].rest.first == 0 { continue }
-            if app.addons[a].rest.first > now { next = std.num.min(next, app.addons[a].rest.first); continue }
+            // Alarms are set by the calendar's time, and `now` counts from when the device started.
+            let wall = std.sys.Clock.wall().ns.to_u64()
+            if app.addons[a].rest.first > wall { next = std.num.min(next, now + (app.addons[a].rest.first - wall)); continue }
             wake(mut app, a, "")
         }
         let id = app.addons[a].id.clone()
