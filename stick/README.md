@@ -33,8 +33,16 @@ Tested: Dark Reader works, from Firefox's format. SponsorBlock and uBlock Origin
 
 - Blocking requests does not work yet, so ad blockers do not block. Use the console's own ad blocker.
 - There are no context menus, toolbar badges, notifications or cookies for extensions, and no updates by themselves: add one again to update it.
-- An extension with a background part keeps about one more page in memory all the time.
+- An extension's background part takes 35 to 60 MB. After a minute without work it is stopped and comes back when it is needed, if the extension allows that. Those in Chrome's current format do, most from Firefox do not, so prefer Chrome's store where there is a choice.
 - With Chromium as the engine, an extension can only read from other websites with plain requests.
+
+## Load
+
+- Drawing the picture takes at most half of one processor, and a quarter for what has been moving by itself for more than four seconds, such as an advertisement. A still page is looked at every two seconds.
+- A tab that was shown and no longer is gets its timers and frames once a second.
+- Each tab of the light engine is a process of its own. When memory runs out, that tab ends and the others stay.
+
+`engine.patch` makes the first two; it is for commit f0302b6 of the engine.
 
 ## Limits
 
@@ -44,6 +52,6 @@ Tested: Dark Reader works, from Firefox's format. SponsorBlock and uBlock Origin
 
 ## Build
 
-`blood build stick.main -o blood-browser` with Blood 0.0.28. For the stick add `BLOOD_CPU=generic` and `--target linux-arm64`. The engine has to be built from source with `BLOOD_CPU=generic` as well, because its ARM download needs a newer processor.
+`blood build stick.main -o blood-browser` with Blood 0.0.28. For the stick add `BLOOD_CPU=generic` and `--target linux-arm64`. The engine has to be built from source with `BLOOD_CPU=generic` as well, because its ARM download needs a newer processor: see `engine-build.sh`.
 
 Tests: `blood test`, and with `engine`, `page.js`, `addon.js` and `manager.html` in a folder, `BLOOD_BROWSER_FOLDER=/that/folder node tests/passkeys.mjs ./blood-browser` and the same with `tests/extensions.mjs`.

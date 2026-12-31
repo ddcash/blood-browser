@@ -52,6 +52,8 @@ jobs:
           for k in two three; do
             REAL=1 KIND=$k BLOOD_BROWSER_FOLDER=/tmp/b node tests/extensions.mjs /tmp/stick || bad=1
             REAL=1 PLAIN=1 KIND=$k BLOOD_BROWSER_FOLDER=/tmp/c node tests/extensions.mjs /tmp/stick || bad=1
+            BLOOD_BROWSER_AWAKE=2 KIND=$k BLOOD_BROWSER_FOLDER=/tmp/b node tests/extensions.mjs /tmp/stick || bad=1
+            BLOOD_BROWSER_AWAKE=2 PLAIN=1 KIND=$k BLOOD_BROWSER_FOLDER=/tmp/c node tests/extensions.mjs /tmp/stick || bad=1
           done
           test -z "${bad:-}"
       - name: Pictures, as text in the log
