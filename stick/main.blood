@@ -9,6 +9,7 @@ extern service Relay {
     fn next(mut buf: [u8], mut who: i32) -> i64 = "bs_next"
     fn send(who: i32, text: [u8]) -> i32 = "bs_send"
     fn pause(ms: i32) = "bs_pause"
+    fn patience(ms: i32) = "bs_patience"
     fn stop() -> i32 = "bs_stop"
     fn become(args: [u8]) = "bs_become"
 }
@@ -69,6 +70,8 @@ pub struct App {
     problem: str,
     /// New tabs of the owner for this browser's own addresses: its command, and where they go.
     opening: Vec<(u64, str)>,
+    /// How long an extension's background part is awake without work, in nanoseconds.
+    awake: u64,
 }
 
 fn q(s: str) -> str { std.json.encode(s) }
@@ -446,6 +449,7 @@ pub fn main() -> u8 {
             shelf: stick.addons.load(home), addons: [], pending: .None, jobs: [], secret,
             shim: std.sys.Fs.read_text("$folder/addon.js") catch { _ => "" }, manager: std.sys.Fs.read_text("$folder/manager.html") catch { _ => "" },
             held: [], session_store: [], serial: 0, fronts: [], errands: [], light, listing: [], problem: "", opening: [], home,
+            awake: (std.num.parse_u64(std.sys.Env.var("BLOOD_BROWSER_AWAKE") ?? "") catch { _ => 60 }) * 1000000000,
         }
         if Relay.start(line(engine, switches(args, light))) == 0 {
             std.sys.Stdio.eprintln("Blood Browser could not start its engine")
@@ -455,7 +459,9 @@ pub fn main() -> u8 {
         let buf: Vec<u8> = Vec.filled(65536, 0)
         while true {
             let who: i32 = 0
+            Relay.patience(quiet(mut app))
             let n = Relay.next(mut buf, mut who)
+            if n == 0 - 2 { continue }
             if n < 0 { break }
             let len = n.to_u64()
             if len > buf.len() { buf = Vec.filled(len, 0); continue }

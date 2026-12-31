@@ -2,7 +2,7 @@
 // node tests/extensions.mjs PROGRAM [EXTENSION.zip]   (with BLOOD_BROWSER_FOLDER set)
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert";
@@ -94,6 +94,23 @@ try {
   const { result: { targetInfos } } = await call("Target.getTargets");
   assert(!news.some((m) => /__background/.test(JSON.stringify(m.params))), "the owner heard of the background part");
   assert(!targetInfos.some((t) => /__background/.test(t.url)), "the owner sees the background part");
+  // Without work, a background part that may stop is stopped, and comes back when it is needed.
+  if (process.env.BLOOD_BROWSER_AWAKE) {
+    const kids = () => { const all = readdirSync("/proc").filter((p) => /^\d+$/.test(p)).map((p) => { try { return [p, readFileSync(`/proc/${p}/stat`, "utf8").replace(/.*\) /, "").split(" ")[1]]; } catch { return [p, ""]; } }), out = [String(run.pid)]; for (let i = 0; i < out.length; i++) out.push(...all.filter((x) => x[1] === out[i]).map((x) => x[0])); return out.length; };
+    await call("Page.navigate", { url: "about:blank" }, popup.sessionId);
+    const before = kids(); let least = before;
+    for (let i = 0; i < 60 && least >= before; i++) { await wait(200); least = Math.min(least, kids()); }
+    console.log("processes awake and asleep:", before, least);
+    // Rings and is remembered while it sleeps.
+    await call("Page.reload", {}, shop.sessionId); await wait(300);
+    const again = JSON.parse(await shop.until("document.documentElement.dataset.back"));
+    assert.equal(again.hi, "hello you"); assert.equal(again.installed, kind === "three" ? "" : "install");
+    assert.equal(await shop.until("document.documentElement.dataset.port"), "42");
+    if (kind === "three" && !process.env.PLAIN) assert.ok(least < before, "it did not sleep");
+    await call("Page.navigate", { url: "https://ext.ext.blood/popup.html" }, popup.sessionId);
+    await popup.until("p.textContent !== 'wait' && p.textContent");
+    console.log("its background part sleeps and wakes");
+  }
   const list = await tab("https://extensions.blood/");
   await list.until("document.querySelector('#list h2')?.textContent && 1");
   assert.equal(await list.js("document.querySelector('#list h2').textContent"), kind);

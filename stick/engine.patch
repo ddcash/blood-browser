@@ -1,0 +1,162 @@
+diff --git a/pkg/app/cdp_input.blood b/pkg/app/cdp_input.blood
+index 8239fc7..ec378fb 100644
+--- a/pkg/app/cdp_input.blood
++++ b/pkg/app/cdp_input.blood
+@@ -241,6 +241,7 @@ priv fn drag_step(mut c: Cdp, mut p: web.Page, kind: str, to: base.Point, mods:
+ }
+ 
+ priv fn input_command(mut c: Cdp, mut p: web.Page, session: u32, method: str, v: std.json.Value) -> Option<str> fails { CdpError } {
++    cast_input(mut c)
+     if c.input.ignore && method is "Input.dispatchMouseEvent" | "Input.dispatchKeyEvent" | "Input.dispatchTouchEvent" { return .Some("{}") }
+     match method {
+         "Input.dispatchMouseEvent" | "Input.emulateTouchFromMouseEvent" => mouse_command(mut c, mut p, v)?
+diff --git a/pkg/app/cdp_page.blood b/pkg/app/cdp_page.blood
+index 99cba2a..1ba7823 100644
+--- a/pkg/app/cdp_page.blood
++++ b/pkg/app/cdp_page.blood
+@@ -394,6 +394,8 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
+     let drawn = std.perf.now_ns()
+     let ticket: u64 = 0
+     let damaged = false
++    let watched = false
++    let usual_frame = page.host.o.frame_ns
+     while !quit && !tabs.is_empty() {
+         let look = std.u64.MAX
+         let k: u64 = 0
+@@ -422,6 +424,7 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
+             send_reply(mut tabs[k], page.host.tools)
+             k += 1
+         }
++        cast_hidden(tabs, mut page, mut watched, usual_frame)
+         // Sessions also disappear on frame swaps, detaches and popup closure. Service-worker
+         // sessions can be asleep between events, but retain their intervals across that sleep.
+         if page.host.tools.recording_coverage {
+diff --git a/pkg/app/cdp_screencast.blood b/pkg/app/cdp_screencast.blood
+index 2a1e5a5..1b87b37 100644
+--- a/pkg/app/cdp_screencast.blood
++++ b/pkg/app/cdp_screencast.blood
+@@ -19,12 +19,41 @@ priv struct Cast {
+     marks: u64 = 0
+     hash: u64 = 0
+     at: u64 = 0
++    /// How long the last one took, and when to look again while nothing seems to change.
++    cost: u64 = 0
++    look: u64 = CAST_LOOK
++    /// Since when it changes without a pause, and without the person doing anything.
++    since: u64 = 0
+ }
+ 
+ /// Pictures are at least this far apart. Slower than a screen, and enough for any video.
+ priv const CAST_GAP: u64 = 33_000_000
+ /// Drawing on a canvas leaves no trace in the document, so look again this often.
+ priv const CAST_LOOK: u64 = 250_000_000
++/// A page where that never showed anything new is looked at less and less, down to this.
++priv const CAST_REST: u64 = 2_000_000_000
++/// Something that moves for longer than this by itself, such as an advertisement, gets a smaller share of the processor.
++priv const CAST_LONG: u64 = 4_000_000_000
++/// Frames and timers of a page that nobody sees any more, as in other browsers.
++pub const HIDDEN_FRAME_NS: u64 = 1_000_000_000
++
++/// The person did something: show what comes of it soon.
++priv fn cast_input(mut c: Cdp) { for x in mut c.casts { x.since = 0; x.look = CAST_LOOK } }
++
++/// When picture `x` may be followed by the next. Drawing takes at most half of one processor, and a quarter
++/// when the page has been moving by itself for long.
++priv fn cast_due(x: view Cast) -> u64 {
++    let long = x.since != 0 && x.at > x.since + CAST_LONG
++    x.at + std.num.max(if long { 66_000_000 } else { CAST_GAP }, x.cost + (if long { x.cost * 3 } else { x.cost }))
++}
++
++/// Pages that were shown and no longer are slow down until they are shown again.
++priv fn cast_hidden(tabs: Vec<Cdp>, mut p: web.Page, mut watched: bool, usual: u64) {
++    let seen = tabs.any({ c => !c.casts.is_empty() })
++    if seen { watched = true }
++    let want = if watched && !seen { HIDDEN_FRAME_NS } else { usual }
++    if p.host.o.frame_ns != want { p.host.pace(want) }
++}
+ 
+ priv fn cast_command(mut c: Cdp, session: u32, method: str, v: std.json.Value) -> str fails { CdpError } {
+     match method {
+@@ -71,13 +100,26 @@ priv fn cast_tick(mut c: Cdp, mut p: web.Page) -> u64 needs { std.tasks.Tasks }
+     let now = std.perf.now_ns()
+     if !c.frames[0].seen.commit { return now + CAST_GAP }
+     let marks = page_marks(mut p)
++    let next = std.u64.MAX
+     for i in 0..c.casts.len() {
+-        let x: view Cast = c.casts[i]
+-        if x.waiting >= x.most || now < x.at + CAST_GAP { continue }
+-        if x.sent > 0 && x.marks == marks && now < x.at + CAST_LOOK { continue }
+-        cast_one(mut c, mut p, i, marks)
++        // An acknowledgement wakes this up.
++        if c.casts[i].waiting >= c.casts[i].most { continue }
++        let still = c.casts[i].sent > 0 && c.casts[i].marks == marks
++        let due = if still { std.num.max(cast_due(c.casts[i]), c.casts[i].at + c.casts[i].look) } else { cast_due(c.casts[i]) }
++        if now >= due {
++            let sent = c.casts[i].seen
++            cast_one(mut c, mut p, i, marks)
++            let after = std.perf.now_ns()
++            c.casts[i].cost = after - now
++            c.casts[i].at = now
++            if c.casts[i].seen != sent { c.casts[i].look = CAST_LOOK } else if still { c.casts[i].look = std.num.min(c.casts[i].look * 2, CAST_REST) }
++            // What moves out of sight costs as much as what moves in sight.
++            if still { c.casts[i].since = 0 } else if c.casts[i].since == 0 { c.casts[i].since = now }
++            due = if c.casts[i].waiting >= c.casts[i].most { std.u64.MAX } else { cast_due(c.casts[i]) }
++        }
++        next = std.num.min(next, due)
+     }
+-    now + CAST_GAP
++    next
+ }
+ 
+ priv fn cast_one(mut c: Cdp, mut p: web.Page, i: u64, marks: u64) needs { std.tasks.Tasks } {
+@@ -95,7 +137,6 @@ priv fn cast_one(mut c: Cdp, mut p: web.Page, i: u64, marks: u64) needs { std.ta
+     let clip = base.Rect { x: p.host.view.scroll.x, y: p.host.view.scroll.y, w: size.w, h: size.h }
+     let shot = try screenshot(mut p, clip, false)
+     p.host.o.scale = was
+-    c.casts[i].at = std.perf.now_ns()
+     c.casts[i].marks = marks
+     let raster.Bitmap { w, h, px } = match move shot { .Ok(m) => move m, .Err(_) => return }
+     let hash = std.bytes.load_u64_le(std.hash.blake3(px), 0)
+diff --git a/pkg/engine/web/page_tasks.blood b/pkg/engine/web/page_tasks.blood
+index 857e429..b7bedd4 100644
+--- a/pkg/engine/web/page_tasks.blood
++++ b/pkg/engine/web/page_tasks.blood
+@@ -98,6 +98,22 @@ pub struct Scheduler {
+ }
+ 
+ priv const FRAME_NS: u64 = 16_666_667
++/// With frames this far apart nobody sees the page, and its timers come together with them.
++priv const SLOW_FRAME_NS: u64 = 500_000_000
++
++priv fn slow_slot(h: Host, at: u64) -> u64 {
++    let past = at.saturating_sub(h.scheduler.epoch) % h.o.frame_ns
++    if past == 0 { at } else { at + h.o.frame_ns - past }
++}
++
++/// Change how often the page gets a frame. What waits for a slow one comes sooner when it is shown again.
++pub fn Host.pace(mut h: Host, ns: u64) {
++    h.o.frame_ns = ns
++    let soon = h.page_now() + ns
++    for a in mut h.scheduler.alarms {
++        if a.kind is .Animation || a.kind is .Timer && a.interval > 0 { a.at = std.num.min(a.at, soon + a.interval) }
++    }
++}
+ 
+ /// When a frame that the current document asks for at `t` is due. Ticks come at the rate of a screen, and each has room
+ /// for one frame. As in Chrome, a page that had none since the last tick gets that one at once, with the tick's time
+@@ -138,6 +154,7 @@ pub fn Host.schedule(mut h: Host, kind: Callback, handle: u32, delay_ms: u32, re
+         _ => t + delay_ms.to_u64() * 1_000_000
+     }
+     if kind is .Animation { at = worker_frame_after(h, at) }
++    if kind is .Timer && h.o.frame_ns >= SLOW_FRAME_NS && page_timer(h, handle) { at = slow_slot(h, at) }
+     let interval: u64 = if repeat && kind is .Timer { std.num.max(delay_ms, 1).to_u64() * 1_000_000 } else { 0 }
+     let rank = if turn != 0 && kind is .Timer {
+         turn + delay_ms.to_u64() * 1_000_000
+@@ -403,6 +420,7 @@ priv fn next_task(mut p: Page, until: u64) -> u64 {
+     }
+     if a.interval > 0 {
+         a.at = t + a.interval
++        if a.kind is .Timer && p.host.o.frame_ns >= SLOW_FRAME_NS { a.at = slow_slot(p.host, a.at) }
+         a.rank = 0
+         p.host.scheduler.alarms.push(move a)
+     }

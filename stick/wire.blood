@@ -93,6 +93,50 @@ fn switch_off(mut app: App, id: str) needs { Relay } {
     }
 }
 
+/// Starts an extension's background part again. It hears `news` when it is up.
+fn wake(mut app: App, a: u64, news: str) needs { Relay } {
+    if news != "" && app.addons[a].rest.missed.len() < 50 { app.addons[a].rest.missed.push(news.clone()) }
+    if !app.addons[a].rest.asleep { return }
+    app.addons[a].rest.asleep = false
+    app.addons[a].rest.woke = true
+    app.addons[a].rest.up = false
+    app.addons[a].rest.used = 0
+    job(mut app, app.addons[a].id.clone(), .Make, "", "Target.createTarget", "{\"url\":\"about:blank\",\"background\":true}")
+}
+
+/// Asks background parts without work whether they can sleep, and wakes those whose alarm rings.
+/// Returns after how many milliseconds to look again, or less than none.
+fn quiet(mut app: App) -> i32 needs { Relay, std.sys.Clock } {
+    if !app.addons.any({ a => a.background && a.lazy }) { return 0 - 1 }
+    let now = std.sys.Clock.now()
+    let next = std.u64.MAX
+    for a in 0..app.addons.len() {
+        if !app.addons[a].background || !app.addons[a].lazy { continue }
+        if app.addons[a].rest.asleep {
+            if app.addons[a].rest.first == 0 { continue }
+            if app.addons[a].rest.first > now { next = std.num.min(next, app.addons[a].rest.first); continue }
+            wake(mut app, a, "")
+        }
+        let id = app.addons[a].id.clone()
+        // 0 stands for just now, where the time was not at hand.
+        if app.addons[a].rest.used == 0 { app.addons[a].rest.used = now; app.addons[a].rest.alone = app.awake }
+        let due = app.addons[a].rest.used + app.addons[a].rest.alone
+        if due <= now {
+            // One that has a reason to stay is asked less and less.
+            app.addons[a].rest.alone = std.num.min(app.addons[a].rest.alone * 2, 1800000000000)
+            app.addons[a].rest.used = now
+            due = now + app.addons[a].rest.alone
+            if app.addons[a].rest.up && !app.errands.any({ e => e.addon == id }) && !app.jobs.any({ j => j.addon == id }) {
+                if app.tabs.find_index({ t => t.addon == id }) is .Some(t) {
+                    if app.tabs[t].contexts.find_index({ c => owner_of(c) == id }) is .Some(c) { deliver(mut app, app.tabs[t].mine.clone(), app.tabs[t].contexts[c].id, "{\"kind\":\"rest\",\"ports\":${app.addons[a].ports}}") }
+                }
+            }
+        }
+        next = std.num.min(next, due)
+    }
+    if next == std.u64.MAX { 0 - 1 } else { std.num.min(next.saturating_sub(now) / 1000000 + 1, 3600000).to_i32() }
+}
+
 /// Whether the engine's news is about a tab that the owner does not see.
 fn behind(app: App, v: std.json.Value) -> bool {
     let p = inner(v, "params")
@@ -195,9 +239,17 @@ fn asked(mut app: App, a: u64, tab: u64, at: u64, v: std.json.Value, who: Asker)
     let data = inner(v, "data").encode()
     let from = spot(app, tab, at)
     let own_page = app.tabs[tab].contexts[at].name == ""
+    let behind_it = app.tabs[tab].addon == id
+    if word(v, "op") != "rest" && word(inner(v, "data"), "kind") != "bye" { app.addons[a].rest.used = 0 }
     match word(v, "op") {
         "cast" => {
             let wanted = number(v, "tab")
+            if wanted == 0 && app.addons[a].rest.asleep {
+                // It comes again when the background part is there.
+                wake(mut app, a, "")
+                reply(mut app, who, "{\"count\":-1}")
+                return
+            }
             let to: Vec<(str, u64)> = []
             let starting = app.jobs.find_index({ j => j.addon == id && (j.kind is .Make || j.kind is .Attach { target: _ }) }) is .Some(_)
             for t in 0..app.tabs.len() {
@@ -246,7 +298,25 @@ fn asked(mut app: App, a: u64, tab: u64, at: u64, v: std.json.Value, who: Asker)
                     if owner_of(x) == id && !(t == tab && c == at) && (x.name == "" || x.ready) { deliver(mut app, app.tabs[t].mine.clone(), x.id, news) }
                 }
             }
+            if app.addons[a].rest.asleep && app.addons[a].rest.store { wake(mut app, a, news) }
             reply(mut app, who, "null")
+        }
+        "rest" => {
+            reply(mut app, who, "null")
+            if !behind_it || !app.addons[a].lazy || app.addons[a].rest.used == 0 { return }
+            let alarms = inner(v, "alarms")
+            let first: f64 = 0.0
+            for i in 0..alarms.len() {
+                if alarms.at_view(i) is .Some(x) { if x.get_view("scheduledTime") is .Some(t) { let when = t.as_f64() ?? 0.0; if when > 0.0 && (first == 0.0 || when < first) { first = when } } }
+            }
+            app.addons[a].rest.alarms = alarms.encode()
+            app.addons[a].rest.first = (std.num.min(first, 9.0e12) * 1000000.0).to_u64()
+            app.addons[a].rest.tabs = if v.get_view("tabs") is .Some(x) { x.as_bool() ?? false } else { false }
+            app.addons[a].rest.store = if v.get_view("store") is .Some(x) { x.as_bool() ?? false } else { false }
+            app.addons[a].rest.asleep = true
+            app.addons[a].rest.up = false
+            app.tabs[tab].contexts = []
+            let _ = command(mut app, "", "Target.closeTarget", "{\"targetId\":${q(app.tabs[tab].target.clone())}}")
         }
         "ready" => {
             let fresh = app.addons[a].fresh
@@ -255,7 +325,13 @@ fn asked(mut app: App, a: u64, tab: u64, at: u64, v: std.json.Value, who: Asker)
                 for i in mut app.shelf.items { if i.id == id { i.fresh = false } }
                 let _ = try stick.addons.save(app.home, app.shelf)
             }
-            reply(mut app, who, "{\"fresh\":$fresh}")
+            reply(mut app, who, "{\"fresh\":$fresh,\"woke\":${app.addons[a].rest.woke}}")
+            if behind_it {
+                app.addons[a].rest.up = true
+                let session = app.tabs[tab].mine.clone()
+                let context = app.tabs[tab].contexts[at].id
+                for news in std.mem.take(mut app.addons[a].rest.missed) { deliver(mut app, session, context, news) }
+            }
         }
         _ => { if own_page { from_page(mut app, a, tab, at, v, who) } else { reply(mut app, who, "null") } }
     }
@@ -486,7 +562,10 @@ fn moved(mut app: App, session: str, status: str) needs { Relay } {
     if app.tabs[i].addon != "" { return }
     let where = if status == "loading" { ",\"url\":${q(app.tabs[i].url)}" } else { "" }
     let news = "{\"kind\":\"tab\",\"tab\":${info(app, app.tabs[i], "")},\"change\":{\"status\":\"$status\"$where}}"
+    // One that sleeps or is waking up hears it later.
+    for a in 0..app.addons.len() { if app.addons[a].rest.tabs && !app.addons[a].rest.up { wake(mut app, a, news) } }
     for t in 0..app.tabs.len() {
+        if app.tabs[t].addon != "" { if addon_of(app, app.tabs[t].addon) is .Some(a) { if app.addons[a].rest.tabs && !app.addons[a].rest.up { continue } } }
         for c in 0..app.tabs[t].contexts.len() {
             let x = app.tabs[t].contexts[c].clone()
             if x.name == "" && page_of(x.origin) != "" { deliver(mut app, app.tabs[t].mine.clone(), x.id, news) }
@@ -538,7 +617,7 @@ fn paused(mut app: App, session: str, p: std.json.Value) needs { Relay, std.sys.
     if kind == "text/html" {
         if !open { more.push(header("Content-Security-Policy", "frame-ancestors 'self'")) }
         // Nothing in the texts may end the script early.
-        let given = "globalThis.$ADDON={id:${q(id)},key:${q(app.addons[a].key)},manifest:${q(app.addons[a].manifest)},words:${q(app.addons[a].words)}};\n${app.shim}".replace("</", "<\\/").replace("<!--", "<\\!--")
+        let given = "globalThis.$ADDON={id:${q(id)},key:${q(app.addons[a].key)},manifest:${q(app.addons[a].manifest)},words:${q(app.addons[a].words)},alarms:${if back { app.addons[a].rest.alarms.clone() } else { "[]" }}};\n${app.shim}".replace("</", "<\\/").replace("<!--", "<\\!--")
         let html = std.text.from_utf8(body) catch { _ => "" }
         let start = std.text.ascii_lower_str(html).starts_with("<!doctype")
         let cut = if start { (html.find(">") catch { _ => 0 }) + 1 } else { 0 }

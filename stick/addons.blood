@@ -39,6 +39,29 @@ pub struct Addon {
     pub active_tab: bool,
     pub background: bool,
     pub fresh: bool,
+    /// Its background part may be put to sleep, as other browsers do with it: `ports` also while pages are connected.
+    pub lazy: bool,
+    pub ports: bool,
+    pub rest: Rest,
+}
+
+/// How an extension's background part sleeps and what wakes it.
+pub struct Rest {
+    pub asleep: bool,
+    /// It has slept, and has run its scripts since.
+    pub woke: bool,
+    pub up: bool,
+    /// When it last had something to do, and how long it is left alone after that.
+    pub used: u64,
+    pub alone: u64,
+    /// It listens to what happens in tabs, or to changes in its storage.
+    pub tabs: bool,
+    pub store: bool,
+    /// Its alarms, and when the first of them rings.
+    pub alarms: str,
+    pub first: u64,
+    /// What it has to hear when it is up.
+    pub missed: Vec<str>,
 }
 
 pub enum Problem { NotAnExtension, BadManifest, Disk }
@@ -219,6 +242,8 @@ pub fn read(home: str, item: Item, key: str) -> Option<Addon> needs { std.sys.Fs
             frames: yes(one, "all_frames"), main: word(one, "world") == "MAIN",
         })
     }
+    let back = inner(m, "background")
+    let worker = word(back, "service_worker") != ""
     let hosts: Vec<str> = []
     for key in ["permissions", "host_permissions"] { for p in strings(inner(m, key)) { if is_address(p) { hosts.push(p.clone()) } } }
     let files = inner(m, "web_accessible_resources")
@@ -228,6 +253,8 @@ pub fn read(home: str, item: Item, key: str) -> Option<Addon> needs { std.sys.Fs
         id: item.id.clone(), key: key.clone(), words: words_of(folder, m), scripts, hosts, open,
         active_tab: strings(inner(m, "permissions")).contains("activeTab"),
         background: m.get_view("background") is .Some(_), fresh: item.fresh, manifest,
+        lazy: worker || back.get_view("persistent") is .Some(p) && !(p.as_bool() ?? true), ports: worker,
+        rest: Rest { asleep: false, woke: false, up: false, used: 0, alone: 0, tabs: false, store: false, alarms: "[]", first: 0, missed: [] },
     })
 }
 

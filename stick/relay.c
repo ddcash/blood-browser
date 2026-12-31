@@ -52,6 +52,10 @@ int32_t bs_start(const uint8_t *args, size_t n) {
   return 1;
 }
 
+/* How many milliseconds bs_next waits before it returns -2. Less than none: for ever. */
+static int32_t patience = -1;
+void bs_patience(int32_t ms) { patience = ms; }
+
 /* Waits for a message. Returns its length and who sent it, or -1 at the end.
  * It is copied only if it fits; otherwise the same one comes again. */
 int64_t bs_next(uint8_t *buf, size_t cap, int32_t *who) {
@@ -73,7 +77,9 @@ int64_t bs_next(uint8_t *buf, size_t cap, int32_t *who) {
       return (int64_t)len;
     }
     struct pollfd p[2] = { { in[0].fd, POLLIN, 0 }, { in[1].fd, POLLIN, 0 } };
-    if (poll(p, 2, -1) < 0) { if (errno == EINTR) continue; return -1; }
+    int got = poll(p, 2, in[0].at < in[0].n || in[1].at < in[1].n ? -1 : (int)patience);
+    if (got < 0) { if (errno == EINTR) continue; return -1; }
+    if (!got) return -2;
     for (int i = 0; i < 2; i++) {
       if (!p[i].revents) continue;
       In *s = &in[i];

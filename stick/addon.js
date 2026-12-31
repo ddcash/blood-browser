@@ -3,11 +3,11 @@
 (() => {
   const mark = Symbol.for("blood.addon"), had = globalThis[mark];
   if (had) return;
-  const { id, key, manifest: source, words, send } = globalThis.__bloodAddon;
+  const { id, key, manifest: source, words, send, alarms: slept = [] } = globalThis.__bloodAddon;
   delete globalThis.__bloodAddon;
   const page = !send, base = `https://${id}.ext.blood/`, manifest = JSON.parse(source), realFetch = globalThis.fetch;
   const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
-  let last = 0;
+  let last = 0, rest = () => {};
   const waiting = new Map();
   /** Asks the browser's own program. */
   const ask = page
@@ -52,7 +52,7 @@
       const { count } = await ask("cast", { ...to, data });
       if (count > 0) return count;
       // Its background page is still starting.
-      if (count === 0 || i > 40) throw new Error("Could not establish connection. Receiving end does not exist.");
+      if (count === 0 || i > 100) throw new Error("Could not establish connection. Receiving end does not exist.");
       await wait(150);
     }
   };
@@ -191,8 +191,17 @@
       if (typeof name === "object") [name, o] = ["", name];
       clearTimeout(timers.get(name)?.t);
       const every = o.periodInMinutes, a = { name, scheduledTime: o.when ?? Date.now() + (o.delayInMinutes ?? every ?? 0) * 60000, ...(every ? { periodInMinutes: every } : {}) };
-      const ring = () => { onAlarm.fire({ ...a }); if (every) { a.scheduledTime = Date.now() + every * 60000; timers.get(name).t = setTimeout(ring, every * 60000); } else timers.delete(name); };
+      const ring = () => { if (early) return void (timers.get(name).t = setTimeout(ring, 50)); onAlarm.fire({ ...a }); if (every) { a.scheduledTime = Date.now() + every * 60000; timers.get(name).t = setTimeout(ring, every * 60000); } else timers.delete(name); };
       timers.set(name, { a, t: setTimeout(ring, Math.min(Math.max(0, a.scheduledTime - Date.now()), 2 ** 31 - 1)) });
+    };
+    // The alarms from before it slept.
+    for (const a of slept) alarm(a.name, { when: a.scheduledTime, periodInMinutes: a.periodInMinutes });
+    /** Sleeps if nothing is under way. What wakes it is up to the browser's own program. */
+    rest = (closes) => {
+      if (replies.size || early || (ports.size && !closes)) return;
+      for (const p of [...ports.values()]) p.disconnect();
+      const e = tabs.onUpdated.hasListeners() || ["onCompleted", "onCommitted", "onBeforeNavigate", "onHistoryStateUpdated"].some((n) => api.webNavigation[n].hasListeners());
+      setTimeout(() => ask("rest", { alarms: [...timers.values()].map((x) => x.a), tabs: e, store: onChanged.hasListeners() || ["local", "sync", "session"].some((n) => storage[n].onChanged.hasListeners()) }), 200);
     };
     const asked = [...(manifest.permissions ?? []), ...(manifest.host_permissions ?? [])];
     Object.assign(api, {
@@ -233,9 +242,9 @@
     if (location.pathname === "/__background") {
       Object.assign(globalThis, { skipWaiting: async () => {}, clients: { claim: async () => {}, matchAll: async () => [], openWindow: (url) => tabs.create({ url }) }, registration: { scope: base, showNotification: async () => {} } });
       addEventListener("load", () => setTimeout(async () => {
-        const { fresh } = await ask("ready");
+        const { fresh, woke } = await ask("ready");
         if (fresh) runtime.onInstalled.fire({ reason: "install" });
-        runtime.onStartup.fire();
+        if (!woke) runtime.onStartup.fire();
       }));
     }
   }
@@ -247,6 +256,7 @@
   const take = (m) => {
     if (m.kind === "answer") { waiting.get(m.n)?.(m.value); waiting.delete(m.n); }
     else if (m.kind === "css") { const s = new CSSStyleSheet(); s.replaceSync(m.text); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; }
+    else if (m.kind === "rest") rest(m.ports);
     else if (early) early.push(m);
     else if (m.kind === "store") areas[m.area]?.(m.set, m.del);
     else if (m.kind === "tab") { if (page) { api.tabs.onUpdated.fire(m.tab.id, m.change, m.tab); if (m.change.status === "complete") api.webNavigation.onCompleted.fire({ tabId: m.tab.id, frameId: 0, url: m.tab.url }); } }
