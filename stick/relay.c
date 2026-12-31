@@ -2,6 +2,7 @@
  * started this program. Both sides use descriptors 3 and 4, and each message
  * ends with a zero byte. What the messages mean is decided in Blood. */
 #define _GNU_SOURCE
+#include <malloc.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -29,6 +30,9 @@ int32_t bs_start(const uint8_t *args, size_t n) {
   for (size_t i = 0; i < n && argc < 255; i += strlen(copy + i) + 1) argv[argc++] = copy + i;
   argv[argc] = NULL;
   signal(SIGPIPE, SIG_IGN);
+  mallopt(M_MMAP_THRESHOLD, 131072);
+  mallopt(M_TRIM_THRESHOLD, 262144);
+  mallopt(M_ARENA_MAX, 1);
   umask(0077); /* What it keeps is for its own account only. */
   if (fcntl(3, F_GETFD) < 0 || fcntl(4, F_GETFD) < 0) return 0;
   if (pipe2(to, O_CLOEXEC) || pipe2(from, O_CLOEXEC)) return 0;
@@ -42,6 +46,11 @@ int32_t bs_start(const uint8_t *args, size_t n) {
     dup2(r, 3); dup2(w, 4);
     close(r); close(w);
     signal(SIGPIPE, SIG_DFL);
+    /* Memory that a page no longer uses goes back to the device. Without this about 20 MB stay after each picture. */
+    setenv("MALLOC_ARENA_MAX", "2", 0);
+    setenv("MALLOC_MMAP_THRESHOLD_", "131072", 0);
+    setenv("MALLOC_TRIM_THRESHOLD_", "262144", 0);
+    setenv("MALLOC_TOP_PAD_", "65536", 0);
     execv(argv[0], argv);
     _exit(127);
   }

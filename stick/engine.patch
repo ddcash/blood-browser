@@ -10,15 +10,51 @@ index 8239fc7..ec378fb 100644
      if c.input.ignore && method is "Input.dispatchMouseEvent" | "Input.dispatchKeyEvent" | "Input.dispatchTouchEvent" { return .Some("{}") }
      match method {
          "Input.dispatchMouseEvent" | "Input.emulateTouchFromMouseEvent" => mouse_command(mut c, mut p, v)?
+diff --git a/pkg/app/cdp_net.blood b/pkg/app/cdp_net.blood
+index 3f3bcd5..e7a89d3 100644
+--- a/pkg/app/cdp_net.blood
++++ b/pkg/app/cdp_net.blood
+@@ -41,6 +41,8 @@ priv struct NetLog {
+     sockets: Map<u64, str> = Map.new()
+     /// Bytes of bodies kept for `Network.getResponseBody`, oldest dropped first.
+     kept: u64 = 0
++    /// How many the client wants kept: `maxTotalBufferSize`.
++    keep: u64 = KEEP_BODIES
+     reads: Vec<BodyRead> = []
+     extra: Vec<net.Header> = []
+     user_agent: str = ""
+@@ -531,11 +533,11 @@ priv fn body_came(mut c: Cdp, raw: u64, move bytes: Vec<u8>) {
+         let home = c.request_home(raw)
+         c.emit_in(home, .Network, "Network.dataReceived", "{\"requestId\":\"$name\",\"timestamp\":${num(mono())},\"dataLength\":$n,\"encodedDataLength\":$n$stream}")
+     }
+-    if c.net.kept > KEEP_BODIES {
++    if c.net.kept > c.net.keep {
+         // Oldest first: the map keeps the order of arrival.
+         let keys = std.slice.to_vec(c.net.reqs.keys_view())
+         for k in keys {
+-            if c.net.kept <= KEEP_BODIES / 2 || k == raw { break }
++            if c.net.kept <= c.net.keep / 2 || k == raw { break }
+             let freed: u64 = 0
+             edit(mut c.net.reqs, k, { mut r => freed = r.body.len(); r.body = std.bytes.Bytes.new() })
+             c.net.kept -= std.num.min(freed, c.net.kept)
+@@ -615,6 +617,8 @@ priv fn network_command(mut c: Cdp, mut p: web.Page, session: u32, method: str,
+             if j_bool(v, "enableDurableMessages", false) { c.net.durable = true }
+             let most = j_num(v, "maxPostDataSize", -1.0)
+             c.net.post_limit = if most >= 0.0 { most.to_u64() } else { std.u64.MAX }
++            let total = j_num(v, "maxTotalBufferSize", -1.0)
++            if total >= 0.0 { c.net.keep = std.num.min(total.to_u64(), KEEP_BODIES) }
+             for i in 0..c.sess.len() { if c.sess[i].ix == session { c.sess[i].network = method == "Network.enable" } }
+             net_modes(mut c, mut p)
+         }
 diff --git a/pkg/app/cdp_page.blood b/pkg/app/cdp_page.blood
-index 99cba2a..1ba7823 100644
+index 99cba2a..47dd84b 100644
 --- a/pkg/app/cdp_page.blood
 +++ b/pkg/app/cdp_page.blood
 @@ -394,6 +394,8 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
      let drawn = std.perf.now_ns()
      let ticket: u64 = 0
      let damaged = false
-+    let watched = false
++    let watched: u64 = 0
 +    let usual_frame = page.host.o.frame_ns
      while !quit && !tabs.is_empty() {
          let look = std.u64.MAX
@@ -27,15 +63,15 @@ index 99cba2a..1ba7823 100644
              send_reply(mut tabs[k], page.host.tools)
              k += 1
          }
-+        cast_hidden(tabs, mut page, mut watched, usual_frame)
++        look = std.num.min(look, cast_hidden(tabs, mut page, mut watched, usual_frame))
          // Sessions also disappear on frame swaps, detaches and popup closure. Service-worker
          // sessions can be asleep between events, but retain their intervals across that sleep.
          if page.host.tools.recording_coverage {
 diff --git a/pkg/app/cdp_screencast.blood b/pkg/app/cdp_screencast.blood
-index 2a1e5a5..1b87b37 100644
+index 2a1e5a5..13fc988 100644
 --- a/pkg/app/cdp_screencast.blood
 +++ b/pkg/app/cdp_screencast.blood
-@@ -19,12 +19,41 @@ priv struct Cast {
+@@ -19,12 +19,55 @@ priv struct Cast {
      marks: u64 = 0
      hash: u64 = 0
      at: u64 = 0
@@ -44,6 +80,8 @@ index 2a1e5a5..1b87b37 100644
 +    look: u64 = CAST_LOOK
 +    /// Since when it changes without a pause, and without the person doing anything.
 +    since: u64 = 0
++    /// How long to wait while the page changes and its picture does not.
++    dull: u64 = 0
  }
  
  /// Pictures are at least this far apart. Slower than a screen, and enough for any video.
@@ -51,33 +89,45 @@ index 2a1e5a5..1b87b37 100644
  /// Drawing on a canvas leaves no trace in the document, so look again this often.
  priv const CAST_LOOK: u64 = 250_000_000
 +/// A page where that never showed anything new is looked at less and less, down to this.
-+priv const CAST_REST: u64 = 2_000_000_000
++priv const CAST_REST: u64 = 5_000_000_000
++/// The same for pages that draw pictures with scripts, and for pictures that stay the same though the page changes.
++priv const CAST_DULL: u64 = 1_000_000_000
++/// A page that nobody has looked at for this long lets go of what it can make again.
++priv const CAST_AWAY: u64 = 10_000_000_000
 +/// Something that moves for longer than this by itself, such as an advertisement, gets a smaller share of the processor.
 +priv const CAST_LONG: u64 = 4_000_000_000
 +/// Frames and timers of a page that nobody sees any more, as in other browsers.
 +pub const HIDDEN_FRAME_NS: u64 = 1_000_000_000
 +
 +/// The person did something: show what comes of it soon.
-+priv fn cast_input(mut c: Cdp) { for x in mut c.casts { x.since = 0; x.look = CAST_LOOK } }
++priv fn cast_input(mut c: Cdp) { for x in mut c.casts { x.since = 0; x.look = CAST_LOOK; x.dull = 0 } }
 +
 +/// When picture `x` may be followed by the next. Drawing takes at most half of one processor, and a quarter
 +/// when the page has been moving by itself for long.
 +priv fn cast_due(x: view Cast) -> u64 {
 +    let long = x.since != 0 && x.at > x.since + CAST_LONG
-+    x.at + std.num.max(if long { 66_000_000 } else { CAST_GAP }, x.cost + (if long { x.cost * 3 } else { x.cost }))
++    x.at + std.num.max(std.num.max(if long { 66_000_000 } else { CAST_GAP }, x.dull), x.cost + (if long { x.cost * 3 } else { x.cost }))
 +}
 +
 +/// Pages that were shown and no longer are slow down until they are shown again.
-+priv fn cast_hidden(tabs: Vec<Cdp>, mut p: web.Page, mut watched: bool, usual: u64) {
++/// `watched` is 0 before the first picture, 1 while there are viewers, then the time since when there are none, and
++/// `std.u64.MAX` when it has let go. Returns when to look again.
++priv fn cast_hidden(tabs: Vec<Cdp>, mut p: web.Page, mut watched: u64, usual: u64) -> u64 {
 +    let seen = tabs.any({ c => !c.casts.is_empty() })
-+    if seen { watched = true }
-+    let want = if watched && !seen { HIDDEN_FRAME_NS } else { usual }
++    if seen { watched = 1 } else if watched == 1 { watched = std.perf.now_ns() }
++    let want = if watched > 1 { HIDDEN_FRAME_NS } else { usual }
 +    if p.host.o.frame_ns != want { p.host.pace(want) }
++    if watched <= 1 || watched == std.u64.MAX { return std.u64.MAX }
++    if std.perf.now_ns() < watched + CAST_AWAY { return watched + CAST_AWAY }
++    watched = std.u64.MAX
++    p.host.forget_looks()
++    for d in 0u32..p.host.documents() { p.collect_garbage(d) }
++    std.u64.MAX
 +}
  
  priv fn cast_command(mut c: Cdp, session: u32, method: str, v: std.json.Value) -> str fails { CdpError } {
      match method {
-@@ -71,13 +100,26 @@ priv fn cast_tick(mut c: Cdp, mut p: web.Page) -> u64 needs { std.tasks.Tasks }
+@@ -71,13 +114,28 @@ priv fn cast_tick(mut c: Cdp, mut p: web.Page) -> u64 needs { std.tasks.Tasks }
      let now = std.perf.now_ns()
      if !c.frames[0].seen.commit { return now + CAST_GAP }
      let marks = page_marks(mut p)
@@ -97,7 +147,9 @@ index 2a1e5a5..1b87b37 100644
 +            let after = std.perf.now_ns()
 +            c.casts[i].cost = after - now
 +            c.casts[i].at = now
-+            if c.casts[i].seen != sent { c.casts[i].look = CAST_LOOK } else if still { c.casts[i].look = std.num.min(c.casts[i].look * 2, CAST_REST) }
++            if c.casts[i].seen != sent { c.casts[i].look = CAST_LOOK; c.casts[i].dull = 0 }
++            else if still { c.casts[i].dull = 0; c.casts[i].look = std.num.min(c.casts[i].look * 2, if p.host.draws() { CAST_DULL } else { CAST_REST }) }
++            else { c.casts[i].dull = std.num.min(std.num.max(c.casts[i].dull * 2, 66_000_000), CAST_DULL) }
 +            // What moves out of sight costs as much as what moves in sight.
 +            if still { c.casts[i].since = 0 } else if c.casts[i].since == 0 { c.casts[i].since = now }
 +            due = if c.casts[i].waiting >= c.casts[i].most { std.u64.MAX } else { cast_due(c.casts[i]) }
@@ -109,7 +161,7 @@ index 2a1e5a5..1b87b37 100644
  }
  
  priv fn cast_one(mut c: Cdp, mut p: web.Page, i: u64, marks: u64) needs { std.tasks.Tasks } {
-@@ -95,7 +137,6 @@ priv fn cast_one(mut c: Cdp, mut p: web.Page, i: u64, marks: u64) needs { std.ta
+@@ -95,7 +153,6 @@ priv fn cast_one(mut c: Cdp, mut p: web.Page, i: u64, marks: u64) needs { std.ta
      let clip = base.Rect { x: p.host.view.scroll.x, y: p.host.view.scroll.y, w: size.w, h: size.h }
      let shot = try screenshot(mut p, clip, false)
      p.host.o.scale = was
@@ -117,6 +169,42 @@ index 2a1e5a5..1b87b37 100644
      c.casts[i].marks = marks
      let raster.Bitmap { w, h, px } = match move shot { .Ok(m) => move m, .Err(_) => return }
      let hash = std.bytes.load_u64_le(std.hash.blake3(px), 0)
+diff --git a/pkg/engine/js/call.blood b/pkg/engine/js/call.blood
+index 6faa78c..8f390ee 100644
+--- a/pkg/engine/js/call.blood
++++ b/pkg/engine/js/call.blood
+@@ -290,7 +290,7 @@ pub fn Runtime.room(mut rt: Runtime, bytes: u64) fails { Throw } {
+ }
+ 
+ /// How large the process may get from `size` until a collection looks for native state to let go.
+-priv fn enough(size: u64) -> u64 { size + std.num.max(size / 2, 33_554_432) }
++priv fn enough(size: u64) -> u64 { size + std.num.max(size / 2, 16_777_216) }
+ 
+ /// After every few megabytes of new memory, and now and then because reserved memory fills without any
+ /// allocation (more often in a large process): is the process growing? A collection retires the native
+diff --git a/pkg/engine/web/canvas_context.blood b/pkg/engine/web/canvas_context.blood
+index 36850fe..af6a0f1 100644
+--- a/pkg/engine/web/canvas_context.blood
++++ b/pkg/engine/web/canvas_context.blood
+@@ -11,7 +11,17 @@ pub struct CanvasBook {
+     priv draws: u64 = 0
+ }
+ priv struct DecodedPicture { ix: u32, bytes: u64, used: u64, bm: raster.Bitmap }
+-priv const DECODED_BYTES: u64 = 33_554_432
++priv const DECODED_BYTES: u64 = 16_777_216
++
++/// Whether scripts draw pictures here, which change without a trace in the document.
++pub fn Host.draws(h: Host) -> bool { !h.canvases.pictures.is_empty() }
++
++/// Nobody looks at the page now: let go of what can be made or read again when somebody does.
++pub fn Host.forget_looks(mut h: Host) {
++    h.paint_cache = paint.Cache.new()
++    h.canvases.decoded.clear()
++    h.db.let_go(1_048_576)
++}
+ 
+ /// The pictures used longest ago go until `need` more bytes fit.
+ priv fn make_room(mut list: Vec<DecodedPicture>, need: u64, budget: u64) {
 diff --git a/pkg/engine/web/page_tasks.blood b/pkg/engine/web/page_tasks.blood
 index 857e429..b7bedd4 100644
 --- a/pkg/engine/web/page_tasks.blood
@@ -160,3 +248,92 @@ index 857e429..b7bedd4 100644
          a.rank = 0
          p.host.scheduler.alarms.push(move a)
      }
+diff --git a/pkg/fonts/db.blood b/pkg/fonts/db.blood
+index b566607..d67ed42 100644
+--- a/pkg/fonts/db.blood
++++ b/pkg/fonts/db.blood
+@@ -451,6 +451,15 @@ priv fn field_span(average: f32, widest: f32, columns: f32) -> f32 {
+     ((columns-1.0)*advance + widest.round()).ceil()
+ }
+ 
++/// Forget the bytes of large installed files. `missing()` names them again when they are needed.
++pub fn FontDb.let_go(mut db: FontDb, least: u64) {
++    for i in 0..db.files.len() {
++        if db.files[i].web || db.files[i].data.len() < least { continue }
++        db.files[i].data = []
++        for f in mut db.faces { if f.file.to_u64() == i { f.parsed = false; f.font = no_font(); f.plans.clear() } }
++    }
++}
++
+ /// Strip all page state before returning an installed index to a worker.
+ /// Never carry rules, downloaded data, shaped text, faces, fallback choices or
+ /// scratch across requests. Keep at most 8 MiB of local files in addition to
+diff --git a/pkg/net/protocol.blood b/pkg/net/protocol.blood
+index d21955e..d5dcdd7 100644
+--- a/pkg/net/protocol.blood
++++ b/pkg/net/protocol.blood
+@@ -368,7 +368,7 @@ pub struct Config {
+     /// browser behavior. This never grants access to private addresses.
+     pub allow_origins: Vec<str> = []
+     /// Bytes of responses kept for reuse. 0 turns the cache off.
+-    pub cache_bytes: u64 = 67_108_864
++    pub cache_bytes: u64 = 12_582_912
+     /// Also keep cacheable responses in this directory. "" for memory only.
+     pub cache_dir: str = ""
+     /// Host paths captured before fork (the environment service is not shareable).
+diff --git a/pkg/paint/render.blood b/pkg/paint/render.blood
+index 13d8d9d..096aaeb 100644
+--- a/pkg/paint/render.blood
++++ b/pkg/paint/render.blood
+@@ -10,6 +10,9 @@ pub struct Cache {
+     priv strike_bytes: u64 = 0
+     /// Decoded pixels by index in `Images.items`.
+     priv decoded: Map<u32, raster.Bitmap>
++    /// What those in sight took when the others were last dropped.
++    priv decoded_floor: u64 = 0
++    priv decoded_fresh: bool = false
+     priv pending: Map<u32,Decoded> = Map.new()
+     priv vectors: Map<u32, StyledVector> = Map.new()
+     priv cached_scene: Option<Scene> = .None
+@@ -179,6 +182,7 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
+     }
+     p.cache.pending.clear()
+     cache = move p.cache
++    drop_decoded(mut cache)
+     if key != 0 {
+         cache.scene_key = key
+         cache.cached_scene = .Some(move scene)
+@@ -186,6 +190,20 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
+     p.c.canvas.finish()
+ }
+ 
++/// Decoded pictures may take this much more than those in sight did. Then all go, and the next paint makes
++/// those in sight again.
++priv const DECODED_MOST: u64 = 16_777_216
++
++priv fn drop_decoded(mut cache: Cache) {
++    let size: u64 = 0
++    for ix in std.slice.to_vec(cache.decoded.keys_view()) { if cache.decoded.get_view(ix) is .Some(bm) { size += bm.px.len() } }
++    if cache.decoded_fresh { cache.decoded_floor = size; cache.decoded_fresh = false; return }
++    if size > cache.decoded_floor + DECODED_MOST {
++        cache.decoded = Map.new()
++        cache.decoded_fresh = true
++    }
++}
++
+ priv fn save(mut p: Painter) {
+     p.c.save()
+     p.states.push(State { m: p.m, cull: p.cull })
+diff --git a/pkg/paint/text.blood b/pkg/paint/text.blood
+index 8311863..6cf8cc6 100644
+--- a/pkg/paint/text.blood
++++ b/pkg/paint/text.blood
+@@ -23,7 +23,7 @@ priv struct Glyphs {
+ }
+ 
+ /// Forget everything past this many bytes: a page that animates its font size would fill memory.
+-priv const GLYPH_BYTES: u64 = 48_000_000
++priv const GLYPH_BYTES: u64 = 8_000_000
+ 
+ priv fn new_glyphs() -> Glyphs { Glyphs { index: Map.new(), masks: [], bytes: 0, curves: [[] for _ in 0..8] } }
+ 
