@@ -41,8 +41,12 @@ Tested: Dark Reader works, from Firefox's format. SponsorBlock and uBlock Origin
 - Drawing the picture takes at most half of one processor, and a quarter for what has been moving by itself for more than four seconds, such as an advertisement. A still page is looked at every two seconds.
 - A tab that was shown and no longer is gets its timers and frames once a second.
 - Each tab of the light engine is a process of its own. When memory runs out, that tab ends and the others stay.
+- Memory that is freed goes back to the device at once. This costs up to a tenth more processor time while scrolling.
+- Decoded pictures out of sight go once they take more than 16 MB. Kept downloads stay within what the console asks for.
+- A tab nobody has looked at for ten seconds lets go of its pictures, letters and unused script memory, and makes them again when shown.
+- A picture that keeps coming out the same while the page works is made less often, until something is typed or clicked.
 
-`engine.patch` makes the first two; it is for commit f0302b6 of the engine.
+`relay.c` sets how memory is given back, `engine.patch` makes the other changes to the engine; it is for commit f0302b6 of the engine.
 
 ## Limits
 
